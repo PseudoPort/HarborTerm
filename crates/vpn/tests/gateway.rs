@@ -485,6 +485,28 @@ async fn everybody_who_waits_shares_one_sign_in() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_session_does_not_speak_for_the_new_one() {
+    let Some(library) = library() else { return };
+    let gateway = TestGateway::start(0, rules()).await.unwrap();
+    let vpn = Vpn::new(OPTIONS);
+    let sign_in = || sign_in(&library, &gateway, gateway.port(), &RIGHT).1;
+    vpn.connect(sign_in).await.unwrap();
+    vpn.renew(sign_in).await.unwrap();
+    // The first session is still signing off.
+    vpn.disconnect().await;
+    timeout(PATIENCE, async {
+        while gateway.sessions() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a session stays");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let expected = [Event::SignedIn, Event::SignedIn, Event::Disconnected];
+    assert_eq!(events(&vpn.report().borrow()), expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_stops_when_nobody_waits_for_it() {
     let vpn = Vpn::new(OPTIONS);
     let endless = || std::future::pending::<Result<Connection, Error>>();

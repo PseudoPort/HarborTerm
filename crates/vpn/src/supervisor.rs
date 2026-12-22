@@ -112,6 +112,9 @@ struct Inner {
     /// Counts sign-ins and sessions, so that an old one does not speak for a
     /// new one.
     last: u64,
+    /// The number of the newest session, also after it was switched off. An
+    /// older one may still be signing off then.
+    newest: u64,
     /// The person has switched it off. It then stays off until somebody asks.
     was_switched_off: bool,
 }
@@ -361,6 +364,7 @@ impl Shared {
         inner.attempt = None;
         inner.last += 1;
         let number = inner.last;
+        inner.newest = number;
         let task = tokio::spawn(self.clone().keep(number, connection, stopped));
         // An older session ends when this drops its channel.
         inner.session = Some(Session {
@@ -468,11 +472,7 @@ impl Shared {
         };
         connection.disconnect().await;
         let mut inner = self.lock();
-        if inner
-            .session
-            .as_ref()
-            .is_some_and(|session| session.number != number)
-        {
+        if inner.newest != number {
             return;
         }
         inner.session = None;
