@@ -4,3 +4,6 @@
 # Windows command files need Windows line endings
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Patches must keep every byte
+*.patch -text

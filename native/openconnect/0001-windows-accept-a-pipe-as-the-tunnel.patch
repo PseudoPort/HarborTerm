@@ -1,0 +1,53 @@
+HarborTerm change to OpenConnect 9.21, December 2026
+License: LGPL 2.1, the same as OpenConnect
+
+Accept a message-mode named pipe in openconnect_setup_tun_fd() on Windows.
+
+The app reads and writes the VPN packets itself, so there is no network adapter
+and no administrator rights are needed. Two things stop a pipe today:
+
+- Setting the TAP media status fails on a pipe and ends the setup.
+- Reads and writes wait on the same handle. A write that has to wait can be
+  woken by the read, so it gets an event of its own.
+
+--- a/tun-win32.c
++++ b/tun-win32.c
+@@ -978,20 +978,26 @@ static void shutdown_tun(struct openconnect_info *vpninfo)
+ 	vpninfo->tun_fh = NULL;
+ 	CloseHandle(vpninfo->tun_rd_overlap.hEvent);
+ 	vpninfo->tun_rd_overlap.hEvent = NULL;
++	if (vpninfo->tun_wr_overlap.hEvent) {
++		CloseHandle(vpninfo->tun_wr_overlap.hEvent);
++		vpninfo->tun_wr_overlap.hEvent = NULL;
++	}
+ }
+ 
+ int openconnect_setup_tun_fd(struct openconnect_info *vpninfo, intptr_t tun_fd)
+ {
+ 	ULONG data;
+ 	DWORD len;
++	int is_pipe;
+ 
+ 	if (vpninfo->wintun)
+ 		return setup_wintun_fd(vpninfo, tun_fd);
+ 
+ 	/* Toggle media status so that network location awareness picks up all the configuration
+ 	   that occurred and properly assigns the network so the user can adjust firewall
+-	   settings. */
+-	for (data = 0; data <= 1; data++) {
++	   settings. A pipe from the caller is not a TAP device and has no media status. */
++	is_pipe = GetFileType((HANDLE)tun_fd) == FILE_TYPE_PIPE;
++	for (data = 0; !is_pipe && data <= 1; data++) {
+ 		if (!DeviceIoControl((HANDLE)tun_fd, TAP_IOCTL_SET_MEDIA_STATUS,
+ 					&data, sizeof(data), &data, sizeof(data), &len, NULL)) {
+ 			char *errstr = openconnect__win32_strerror(GetLastError());
+@@ -1005,6 +1011,9 @@ int openconnect_setup_tun_fd(struct openconnect_info *vpninfo, intptr_t tun_fd)
+ 
+ 	vpninfo->tun_fh = (HANDLE)tun_fd;
+ 	vpninfo->tun_rd_overlap.hEvent = CreateEvent(NULL, FALSE, FALSE, NULL);
++	/* A read is nearly always outstanding on the same handle, so a write that has to
++	   wait needs an event of its own. */
++	vpninfo->tun_wr_overlap.hEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+ 	monitor_read_fd(vpninfo, tun);
+ 
+ 	return 0;
