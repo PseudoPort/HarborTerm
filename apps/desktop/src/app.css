@@ -22,12 +22,36 @@
   --screen-ink-soft: #a3b1c2;
   --screen-accent: #93c9f2;
 
+  color-scheme: light;
+
   --font: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo, monospace;
 
   color: var(--ink);
   background: var(--paper);
   font: 14px/1.45 var(--font);
+}
+
+/* The app tells the page which one it is, also when the person has chosen. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e2e9f1;
+    --ink-soft: #a9b6c5;
+    --line: #435263;
+    --bar: #131a22;
+    --rail: #18212b;
+    --side: #1c2632;
+    --paper: #243040;
+    --accent: #8cc4ee;
+    --accent-tint: #1d3d57;
+    --danger: #f5a3a3;
+    --danger-tint: #4a2529;
+    --good: #93d6ad;
+    --warn: #f0bd6f;
+    --warn-tint: #453313;
+
+    color-scheme: dark;
+  }
 }
 
 * {
@@ -86,7 +110,7 @@ button {
 }
 
 .button.main:hover {
-  background: #2c394a;
+  background: color-mix(in srgb, var(--ink) 85%, var(--paper));
 }
 
 .button.danger {

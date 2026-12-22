@@ -11,7 +11,11 @@ export type Action =
   | "left"
   | "right"
   | "up"
-  | "down";
+  | "down"
+  | "settings"
+  | "biggerText"
+  | "smallerText"
+  | "normalText";
 
 export const isMac = navigator.userAgent.includes("Mac");
 
@@ -31,6 +35,12 @@ const keys: Record<string, Action> = isMac
       "Cmd Alt ArrowRight": "right",
       "Cmd Alt ArrowUp": "up",
       "Cmd Alt ArrowDown": "down",
+      "Cmd ,": "settings",
+      "Cmd +": "biggerText",
+      "Cmd Shift +": "biggerText",
+      "Cmd =": "biggerText",
+      "Cmd -": "smallerText",
+      "Cmd 0": "normalText",
     }
   : {
       "Ctrl Shift C": "copy",
@@ -46,6 +56,12 @@ const keys: Record<string, Action> = isMac
       "Ctrl Shift ArrowRight": "right",
       "Ctrl Shift ArrowUp": "up",
       "Ctrl Shift ArrowDown": "down",
+      "Ctrl ,": "settings",
+      "Ctrl +": "biggerText",
+      "Ctrl Shift +": "biggerText",
+      "Ctrl =": "biggerText",
+      "Ctrl -": "smallerText",
+      "Ctrl 0": "normalText",
     };
 
 export function actionOf(event: KeyboardEvent): Action | undefined {

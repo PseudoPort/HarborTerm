@@ -419,3 +419,36 @@ export function disconnectVpn(id: number): Promise<void> {
 export function answerVpn(id: number, question: number, answer: Answer | null): Promise<void> {
   return invoke("answer_vpn", { id, question, answer });
 }
+
+export type Theme = "system" | "light" | "dark";
+
+export interface Settings {
+  theme: Theme;
+  /** The size of the text in the terminals, in pixels. */
+  textSize: number;
+  /** Lines that a terminal keeps above its screen. */
+  keptLines: number;
+}
+
+export function loadSettings(): Promise<Settings> {
+  return invoke("settings");
+}
+
+/** Returns them as they are now, because some numbers have limits. */
+export function saveSettings(settings: Settings): Promise<Settings> {
+  return invoke("save_settings", { settings });
+}
+
+export interface About {
+  version: string;
+  website: string;
+}
+
+export function about(): Promise<About> {
+  return invoke("about");
+}
+
+/** Opens it in the browser of the person. */
+export function openWebsite(): Promise<void> {
+  return invoke("open_website");
+}

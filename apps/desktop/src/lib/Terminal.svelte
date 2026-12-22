@@ -9,6 +9,7 @@
   import { clock } from "./clock.svelte";
   import Icon from "./Icon.svelte";
   import QuestionCard from "./QuestionCard.svelte";
+  import { settings } from "./settings.svelte";
   import { actionOf, isMac } from "./shortcuts";
   import type { Pane } from "./tabs.svelte";
   import { vpns } from "./vpns.svelte";
@@ -73,9 +74,9 @@
     allowProposedApi: true, // for the character widths
     cursorBlink: true,
     fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, Menlo, monospace',
-    fontSize: 13,
+    fontSize: settings.now.textSize,
     macOptionIsMeta: true,
-    scrollback: 10_000,
+    scrollback: settings.now.keptLines,
     theme,
   });
   const fit = new FitAddon();
@@ -116,6 +117,13 @@
 
   $effect(() => {
     if (active && visible && !pane.question && !waitsForVpn) terminal.focus();
+  });
+
+  $effect(() => {
+    terminal.options.fontSize = settings.now.textSize;
+    terminal.options.scrollback = settings.now.keptLines;
+    // A hidden terminal does this when it comes back.
+    if (screen.clientWidth > 0) fit.fit();
   });
 
   function open() {

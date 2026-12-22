@@ -2,6 +2,7 @@ mod dialer;
 mod files;
 mod pane;
 mod questions;
+mod settings;
 mod sharing;
 mod shells;
 mod vpns;
@@ -110,6 +111,8 @@ fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         vpns,
     });
 
+    // A window that turns dark after it has opened would flash.
+    settings::show_theme(app.handle(), app.state::<App>().store.settings()?.theme);
     // The page asks for its hosts at once, so the window comes last.
     for window in &app.config().app.windows {
         WebviewWindowBuilder::from_config(app, window)?.build()?;
@@ -132,6 +135,10 @@ pub fn run() {
             hosts_behind_vpns,
             save_host,
             delete_host,
+            settings::settings,
+            settings::save_settings,
+            settings::about,
+            settings::open_website,
             shells::open_shell,
             shells::close_shell,
             shells::write_shell,

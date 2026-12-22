@@ -1,7 +1,8 @@
-//! Saved hosts and VPNs, and passwords in the keychain of the system.
+//! Saved hosts, VPNs and settings, and passwords in the keychain of the system.
 
 mod hosts;
 pub mod keychain;
+mod settings;
 mod vpns;
 
 use std::path::Path;
@@ -11,10 +12,11 @@ use harborterm_core::AddressError;
 use rusqlite::Connection;
 
 pub use hosts::Host;
+pub use settings::{Settings, Theme};
 pub use vpns::{Forward, VpnProfile};
 
 /// One step per version. Add new ones at the end, and never change an old one.
-const STEPS: [&str; 2] = [
+const STEPS: [&str; 3] = [
     "
     CREATE TABLE host (
         id INTEGER PRIMARY KEY,
@@ -33,6 +35,12 @@ const STEPS: [&str; 2] = [
         profile TEXT NOT NULL
     ) STRICT;
     ALTER TABLE host ADD COLUMN way INTEGER;
+",
+    "
+    CREATE TABLE settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        content TEXT NOT NULL
+    ) STRICT;
 ",
 ];
 

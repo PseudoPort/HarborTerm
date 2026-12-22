@@ -1,0 +1,210 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { about, openWebsite, type About, type Theme } from "./api";
+  import { settings, textSizes } from "./settings.svelte";
+  import { isMac } from "./shortcuts";
+
+  const id = $props.id();
+
+  const themes: { value: Theme; label: string }[] = [
+    { value: "system", label: "Same as this computer" },
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ];
+
+  let app = $state.raw<About | null>(null);
+  let problem = $state("");
+
+  /** Also the number that an older version has saved. */
+  let lines = $derived(
+    [...new Set([1_000, 10_000, 50_000, 100_000, settings.now.keptLines])].sort((a, b) => a - b),
+  );
+
+  onMount(async () => {
+    try {
+      app = await about();
+    } catch (error) {
+      problem = String(error);
+    }
+  });
+
+  async function showWebsite() {
+    try {
+      await openWebsite();
+    } catch (error) {
+      problem = String(error);
+    }
+  }
+</script>
+
+<div class="settings">
+  <h1>Settings</h1>
+  {#if settings.problem || problem}
+    <p class="bad" role="alert">{settings.problem || problem}</p>
+  {/if}
+
+  <section aria-labelledby="{id}-look">
+    <h2 id="{id}-look">Look</h2>
+    <fieldset>
+      <legend>Theme</legend>
+      <div class="choices">
+        {#each themes as { value, label } (value)}
+          <label>
+            <input
+              type="radio"
+              name="{id}-theme"
+              {value}
+              checked={settings.now.theme === value}
+              onchange={() => settings.change({ theme: value })}
+            />
+            {label}
+          </label>
+        {/each}
+      </div>
+    </fieldset>
+    <p>The terminals stay dark in both.</p>
+  </section>
+
+  <section aria-labelledby="{id}-terminal">
+    <h2 id="{id}-terminal">Terminal</h2>
+    <div class="pair">
+      <div class="field">
+        <label for="{id}-size">Text size</label>
+        <input
+          id="{id}-size"
+          type="number"
+          min={textSizes.smallest}
+          max={textSizes.biggest}
+          required
+          aria-describedby="{id}-size-hint"
+          value={settings.now.textSize}
+          onchange={(event) => {
+            const size = event.currentTarget.valueAsNumber;
+            if (size > 0) void settings.change({ textSize: size });
+            // The number can be the same as before, and then nothing draws it.
+            event.currentTarget.value = String(settings.now.textSize);
+          }}
+        />
+        <p class="hint" id="{id}-size-hint">
+          In a terminal, press {isMac ? "Cmd" : "Ctrl"} with + or − to change it.
+        </p>
+      </div>
+      <div class="field">
+        <label for="{id}-lines">Lines to keep</label>
+        <select
+          id="{id}-lines"
+          aria-describedby="{id}-lines-hint"
+          value={settings.now.keptLines}
+          onchange={(event) => settings.change({ keptLines: Number(event.currentTarget.value) })}
+        >
+          {#each lines as count (count)}
+            <option value={count}>{count.toLocaleString("en")}</option>
+          {/each}
+        </select>
+        <p class="hint" id="{id}-lines-hint">
+          You can scroll back this far. More lines need more memory in every terminal.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="{id}-about">
+    <h2 id="{id}-about">About HarborTerm</h2>
+    {#if app}
+      <p>Version {app.version}. Free and open source, under the Apache 2.0 license.</p>
+      <button type="button" class="button" title={app.website} onclick={showWebsite}>
+        Open the website
+      </button>
+    {/if}
+  </section>
+</div>
+
+<style>
+  .settings {
+    flex: 1 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 640px);
+    align-content: start;
+    gap: 14px;
+    padding: 20px;
+    background: var(--side);
+  }
+
+  h1,
+  h2,
+  p:not(.hint) {
+    margin: 0;
+  }
+
+  h1 {
+    font-size: 22px;
+  }
+
+  h2 {
+    margin-bottom: 12px;
+    font-size: 15px;
+  }
+
+  p {
+    color: var(--ink-soft);
+  }
+
+  .bad {
+    color: var(--danger);
+  }
+
+  section {
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--paper);
+  }
+
+  fieldset {
+    margin: 0 0 8px;
+    padding: 0;
+    border: 0;
+  }
+
+  legend {
+    margin-bottom: 6px;
+    padding: 0;
+    font-weight: 600;
+  }
+
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .choices label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .choices label:has(:checked) {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+
+  .choices input {
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 14px;
+  }
+
+  .button {
+    margin-top: 12px;
+  }
+</style>

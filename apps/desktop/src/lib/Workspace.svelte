@@ -8,6 +8,8 @@
   import HostForm from "./HostForm.svelte";
   import HostList from "./HostList.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
+  import { settings, textSizes } from "./settings.svelte";
+  import SettingsView from "./SettingsView.svelte";
   import { actionOf, hint, type Action } from "./shortcuts";
   import { Tab, type Pane } from "./tabs.svelte";
   import TabView from "./TabView.svelte";
@@ -16,7 +18,7 @@
   import VpnPanel from "./VpnPanel.svelte";
   import { duration, explain, time, vpns } from "./vpns.svelte";
 
-  type View = "terminal" | "files" | "hosts" | "vpn";
+  type View = "terminal" | "files" | "hosts" | "vpn" | "settings";
   type AnyTab = Tab | FilesTab;
 
   const views: { id: View; label: string; icon: IconName }[] = [
@@ -24,6 +26,7 @@
     { id: "files", label: "Files", icon: "files" },
     { id: "hosts", label: "Hosts", icon: "hosts" },
     { id: "vpn", label: "VPN", icon: "vpn" },
+    { id: "settings", label: "Settings", icon: "settings" },
   ];
 
   const newHost: Host = {
@@ -114,6 +117,7 @@
   onMount(() => {
     void loadHosts();
     void vpns.start();
+    void settings.load();
   });
 
   function usedVpn(tab: AnyTab): number | null {
@@ -278,6 +282,9 @@
     "right",
     "up",
     "down",
+    "biggerText",
+    "smallerText",
+    "normalText",
   ]);
 
   const actions: Record<Action, () => void> = {
@@ -297,6 +304,10 @@
     right: () => current?.move("right"),
     up: () => current?.move("up"),
     down: () => current?.move("down"),
+    settings: () => (view = "settings"),
+    biggerText: () => settings.change({ textSize: settings.now.textSize + 1 }),
+    smallerText: () => settings.change({ textSize: settings.now.textSize - 1 }),
+    normalText: () => settings.change({ textSize: textSizes.normal }),
   };
 
   function handleKey(event: KeyboardEvent) {
@@ -621,12 +632,16 @@
           </div>
         {/if}
       </main>
+    {:else if view === "settings"}
+      <main>
+        <SettingsView />
+      </main>
     {/if}
   </div>
 
   <footer>
-    {#if problem || vpns.problem}
-      <span class="bad" role="alert">{problem || vpns.problem}</span>
+    {#if problem || vpns.problem || settings.problem}
+      <span class="bad" role="alert">{problem || vpns.problem || settings.problem}</span>
     {:else if view === "terminal" && pane}
       {#if pane.status.kind === "connected"}
         <span>Connected for {duration(Math.max(0, clock.now - pane.since) / 1000)}</span>
@@ -823,6 +838,21 @@
     font-weight: 600;
   }
 
+  nav button:last-child {
+    margin-top: auto;
+  }
+
+  @media (max-height: 480px) {
+    nav {
+      gap: 2px;
+    }
+
+    nav button {
+      gap: 2px;
+      padding: 6px 0;
+    }
+  }
+
   nav button:hover {
     background: var(--side);
   }
@@ -993,6 +1023,7 @@
     padding: 24px;
     border: 1px solid var(--line);
     border-radius: 12px;
+    background: var(--paper);
     color: var(--ink);
   }
 
