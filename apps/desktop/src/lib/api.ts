@@ -1,5 +1,6 @@
 // Every call into the Rust core goes through this file.
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /** False when somebody opens the page of the dev server in a browser. */
 export const inApp = isTauri();
@@ -470,4 +471,9 @@ export function lookForUpdate(): Promise<NewVersion | null> {
 export function installUpdate(receive: (done: number) => void): Promise<void> {
   const progress = new Channel<number>(receive);
   return invoke("install_update", { progress });
+}
+
+/** Only a Mac has this menu. `receive` gets the name of an action. */
+export async function watchMenu(receive: (action: string) => void): Promise<void> {
+  if (inApp) await listen<string>("menu", ({ payload }) => receive(payload));
 }

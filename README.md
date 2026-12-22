@@ -45,7 +45,7 @@ npm run tauri dev
 | | Windows | Mac |
 | --- | --- | --- |
 | Find a host | Ctrl+Shift+K | Cmd+K |
-| New tab, close | Ctrl+Shift+T, Ctrl+Shift+W | Cmd+T, Cmd+W |
+| New tab, close a pane or tab | Ctrl+Shift+T, Ctrl+Shift+W | Cmd+T, Cmd+W |
 | Next tab, previous tab | Ctrl+Tab, Ctrl+Shift+Tab | Ctrl+Tab, Ctrl+Shift+Tab |
 | Split right, split down | Ctrl+Shift+D, Ctrl+Shift+E | Cmd+D, Cmd+Shift+D |
 | Go to another pane | Ctrl+Shift+arrow | Cmd+Option+arrow |
@@ -54,7 +54,7 @@ npm run tauri dev
 | Larger, smaller, normal text | Ctrl with +, − or 0 | Cmd with +, − or 0 |
 | Settings | Ctrl+, | Cmd+, |
 
-Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal.
+On a Mac, the menu at the top has these keys as well, and Cmd+Shift+W closes the window. Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal.
 
 In a list of files, Enter opens a folder and Backspace goes up. Shift selects a range, and Ctrl (Cmd on a Mac) selects one more.
 

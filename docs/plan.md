@@ -156,6 +156,7 @@ Settings, packages for both systems and updates are written since M5. These chec
 | --- | --- |
 | Light, dark and the look of the computer, text size, lines to keep | Change at once, and are still there after a restart |
 | Mac app without Homebrew on the computer | Starts, signs in to our test gateway, and opens SSH through the VPN. It brings its own OpenConnect |
+| Mac menu: our own entries except Previous Tab and the website, and Cmd+W with two panes, one pane and no tab | They do what they say. Cmd+W never closes the window |
 | Update from one version to the next, with a VPN and a terminal open | The app logs out of the gateway, replaces itself and starts again with the same settings |
 | Update with a changed package, or an old package that claims to be newer | Refused |
 | Windows installer, on every push on GitHub Actions | Asks for no administrator. The app is installed for one user, opens, closes, and is removed again |

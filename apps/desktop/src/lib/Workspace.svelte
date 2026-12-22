@@ -1,7 +1,14 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import AddressCheck from "./AddressCheck.svelte";
-  import { connectVpn, listHosts, previewAddress, type Host, type VpnProfile } from "./api";
+  import {
+    connectVpn,
+    listHosts,
+    previewAddress,
+    watchMenu,
+    type Host,
+    type VpnProfile,
+  } from "./api";
   import { clock } from "./clock.svelte";
   import { FilesTab, size } from "./files.svelte";
   import FilesView from "./FilesView.svelte";
@@ -118,6 +125,7 @@
   onMount(() => {
     void loadHosts();
     void vpns.start();
+    void watchMenu((action) => run(action as Action));
     void settings.load().then(() => updates.start());
   });
 
@@ -311,24 +319,29 @@
     normalText: () => settings.change({ textSize: textSizes.normal }),
   };
 
+  const openDialog = () => [dialog, vpnDialog].find((dialog) => dialog.open);
+
+  function run(action: Action) {
+    const open = openDialog();
+    if (open) {
+      if (action === "closePane") open.close();
+      return;
+    }
+    if (view === "terminal" || !forTerminals.has(action)) actions[action]();
+  }
+
   function handleKey(event: KeyboardEvent) {
     const action = actionOf(event);
     if (!action) return;
-    const open = [dialog, vpnDialog].find((dialog) => dialog.open);
-    if (open) {
-      if (action !== "closePane") return;
-      // On a Mac, the menu would close the whole window.
-      event.preventDefault();
-      open.close();
-      return;
-    }
     if (action === "copy") {
       const field = (event.target as Element).closest("input, textarea");
       // A field copies its own text. The terminal has one as well.
-      if (view !== "terminal" || (field && !field.closest(".screen"))) return;
+      const isTerminal = view === "terminal" && !openDialog();
+      if (!isTerminal || (field && !field.closest(".screen"))) return;
     }
+    // On a Mac, the menu would do the same once more.
     event.preventDefault();
-    if (view === "terminal" || !forTerminals.has(action)) actions[action]();
+    run(action);
   }
 
   /** Outside of texts, this menu only offers to load the page again. */

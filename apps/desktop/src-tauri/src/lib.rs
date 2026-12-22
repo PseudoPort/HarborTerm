@@ -1,5 +1,7 @@
 mod dialer;
 mod files;
+#[cfg(target_os = "macos")]
+mod menu;
 mod pane;
 mod questions;
 mod settings;
@@ -125,6 +127,8 @@ fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     // A window that turns dark after it has opened would flash.
     settings::show_theme(app.handle(), app.state::<App>().store.settings()?.theme);
+    #[cfg(target_os = "macos")]
+    menu::show(app)?;
     // The page asks for its hosts at once, so the window comes last.
     for window in &app.config().app.windows {
         WebviewWindowBuilder::from_config(app, window)?.build()?;
