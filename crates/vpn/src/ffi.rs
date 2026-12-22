@@ -146,9 +146,9 @@ type OnSocket = unsafe extern "C" fn(*mut c_void, c_int);
 type OnWebPage = unsafe extern "C" fn(*mut Info, *const c_char, *mut c_void) -> c_int;
 
 macro_rules! functions {
-    ($($name:ident: fn($($argument:ty),*) $(-> $result:ty)?;)*) => {
+    ($($(#[$only:meta])* $name:ident: fn($($argument:ty),*) $(-> $result:ty)?;)*) => {
         struct Functions {
-            $($name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*
+            $($(#[$only])* $name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*
         }
 
         impl Functions {
@@ -156,7 +156,7 @@ macro_rules! functions {
             /// The DLL must be libopenconnect with API 5.
             unsafe fn find(dll: &Dll) -> Result<Self, libloading::Error> {
                 Ok(Self {
-                    $($name: *unsafe {
+                    $($(#[$only])* $name: *unsafe {
                         dll.get(concat!("openconnect_", stringify!($name), "\0").as_bytes())
                     }?,)*
                 })
@@ -179,7 +179,9 @@ functions! {
     webview_load_changed: fn(*mut Info, *const RawWebPage) -> c_int;
     set_dpd: fn(*mut Info, c_int);
     setup_cmd_pipe: fn(*mut Info) -> RawCommandPipe;
+    #[cfg(target_vendor = "apple")]
     set_system_trust: fn(*mut Info, c_uint);
+    #[cfg(target_vendor = "apple")]
     set_cafile: fn(*mut Info, *const c_char) -> c_int;
     parse_url: fn(*mut Info, *const c_char) -> c_int;
     reset_ssl: fn(*mut Info);
