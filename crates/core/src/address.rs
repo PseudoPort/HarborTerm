@@ -225,7 +225,8 @@ fn parse_port(text: &str) -> Result<u16, AddressError> {
     }
 }
 
-pub(crate) fn check_name(name: &str) -> Result<(), AddressError> {
+/// Accepts a host name or an IP address.
+pub fn check_name(name: &str) -> Result<(), AddressError> {
     match name {
         "" => Err(AddressError::MissingHost),
         name if is_host(name) => Ok(()),

@@ -393,7 +393,7 @@ impl Session {
 
     pub(crate) fn sign_in(&self, gateway: &Gateway) -> Result<(), Error> {
         let functions = &self.library.functions;
-        let protocol = gateway.protocol.name();
+        let protocol = crate::protocol_name(gateway.protocol);
         // SAFETY: `info` is valid and the library copies the text.
         if unsafe { (functions.set_protocol)(self.info, protocol.as_ptr()) } != 0 {
             return Err(Error::Library(self.reason()));

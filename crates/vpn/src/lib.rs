@@ -16,11 +16,10 @@ mod tunnel;
 
 use std::ffi::CStr;
 
-use serde::{Deserialize, Serialize};
-
 pub use connection::{Connection, connect};
 pub use ffi::Library;
-pub use harborterm_netstack::Stack;
+pub use harborterm_core::Protocol;
+pub use harborterm_netstack::{Stack, TcpStream};
 pub use network::Network;
 pub use prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret};
 pub use supervisor::{Cause, Entry, Event, Options, Report, SessionReport, State, Vpn};
@@ -33,31 +32,16 @@ pub struct Gateway {
     pub protocol: Protocol,
 }
 
-/// The kinds of gateway that OpenConnect can talk to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Protocol {
-    #[default]
-    AnyConnect,
-    GlobalProtect,
-    Fortinet,
-    Pulse,
-    Juniper,
-    F5,
-    Array,
-}
-
-impl Protocol {
-    fn name(self) -> &'static CStr {
-        match self {
-            Self::AnyConnect => c"anyconnect",
-            Self::GlobalProtect => c"gp",
-            Self::Fortinet => c"fortinet",
-            Self::Pulse => c"pulse",
-            Self::Juniper => c"nc",
-            Self::F5 => c"f5",
-            Self::Array => c"array",
-        }
+/// What OpenConnect calls it.
+fn protocol_name(protocol: Protocol) -> &'static CStr {
+    match protocol {
+        Protocol::AnyConnect => c"anyconnect",
+        Protocol::GlobalProtect => c"gp",
+        Protocol::Fortinet => c"fortinet",
+        Protocol::Pulse => c"pulse",
+        Protocol::Juniper => c"nc",
+        Protocol::F5 => c"f5",
+        Protocol::Array => c"array",
     }
 }
 

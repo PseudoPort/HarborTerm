@@ -1,0 +1,476 @@
+//! Picks the way to a host: directly, or through one of the VPNs.
+
+use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use harborterm_core::{Route, Way, pick_route};
+use harborterm_ssh::{
+    BoxFuture, Call, Cause, Choice, Dialer, Error, Line, Step, Unanswered, dial_directly,
+    is_known_host,
+};
+use harborterm_vpn::{Stack, Surroundings};
+use tokio::time::timeout;
+
+use crate::vpns::{Live, Vpns, lock};
+
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
+/// After this, the person can say which VPN the host is behind.
+const FIRST_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// In the same building as the host, this is plenty.
+const LOOK_AROUND: Duration = Duration::from_secs(1);
+
+/// What we know about the network that the computer is on.
+#[derive(Default)]
+pub struct Nearby {
+    surroundings: Option<Surroundings>,
+    /// These VPNs are not needed here.
+    vpns: HashSet<i64>,
+    /// These hosts did not answer directly.
+    not_here: HashSet<(String, u16)>,
+}
+
+impl Nearby {
+    /// Another network makes everything unknown again.
+    fn look(&mut self) -> &mut Self {
+        let now = Surroundings::now();
+        if self.surroundings != Some(now) {
+            *self = Self {
+                surroundings: Some(now),
+                ..Self::default()
+            };
+        }
+        self
+    }
+}
+
+/// Every way that this computer has.
+pub struct Ways(pub Arc<Vpns>);
+
+impl Dialer for Ways {
+    fn dial<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<Line, Error>> {
+        Box::pin(self.0.find_way(call))
+    }
+}
+
+impl Vpns {
+    async fn find_way(self: &Arc<Self>, call: Call<'_>) -> Result<Line, Error> {
+        let (vpn, may_be_near) = match call.way {
+            Way::Direct => return directly(&call, PATIENCE).await,
+            Way::Vpn(id) => (Some(id), false),
+            Way::Automatic => match pick_route(call.host, &self.scopes()) {
+                Route::Vpn { id, .. } => (Some(id), true),
+                Route::Direct => (None, false),
+            },
+        };
+        // A deleted VPN is on nobody's way any more.
+        let Some(live) = vpn.and_then(|id| self.live(&self.store.vpn(id).ok()?)) else {
+            return self.directly_or_ask(&call).await;
+        };
+        let try_directly = may_be_near && live.stack().is_none();
+        if try_directly && let Some(line) = self.is_near(&live, &call).await {
+            return Ok(line);
+        }
+        self.through(&live, &call, try_directly).await
+    }
+
+    /// The host may be on this network as well, for example in the office. Only
+    /// its saved key can show that, because the same address can belong to
+    /// another computer here.
+    async fn is_near(&self, live: &Live, call: &Call<'_>) -> Option<Line> {
+        let vpn = live.id();
+        let host = (call.host.to_owned(), call.port);
+        let (was_near, was_not_here) = {
+            let mut nearby = lock(&self.nearby);
+            let nearby = nearby.look();
+            (nearby.vpns.contains(&vpn), nearby.not_here.contains(&host))
+        };
+        if was_not_here {
+            return None;
+        }
+        call.prompt.step(Step::TryDirectly { vpn });
+        let is_near =
+            was_near || is_known_host(call.host, call.port, &self.known_hosts, LOOK_AROUND).await;
+        let line = match is_near {
+            true => directly(call, FIRST_PATIENCE).await.ok(),
+            false => None,
+        };
+        let mut nearby = lock(&self.nearby);
+        let nearby = nearby.look();
+        if line.is_some() {
+            nearby.vpns.insert(vpn);
+        } else {
+            nearby.not_here.insert(host);
+        }
+        line
+    }
+
+    async fn through(
+        self: &Arc<Self>,
+        live: &Arc<Live>,
+        call: &Call<'_>,
+        tried_directly: bool,
+    ) -> Result<Line, Error> {
+        let vpn = live.id();
+        let problem = |reason: String, needs_person| {
+            let profile = self.store.vpn(vpn);
+            Error::Vpn {
+                vpn: profile.map(|profile| profile.name).unwrap_or_default(),
+                reason,
+                needs_person,
+            }
+        };
+        let stack = match live.stack() {
+            Some(stack) => stack,
+            // Only the person switches it on again.
+            None if call.cause == Cause::Retry && live.was_switched_off() => {
+                return Err(problem("you have switched it off".into(), true));
+            }
+            None => {
+                call.prompt.step(Step::WaitForVpn {
+                    vpn,
+                    tried_directly,
+                });
+                let connected = self.connect(live).await;
+                connected.map_err(|error| problem(error.to_string(), live.needs_person(&error)))?
+            }
+        };
+        let connecting = connect_inside(&stack, call.host, call.port);
+        let stream = timeout(PATIENCE, connecting)
+            .await
+            .map_err(|_| Error::Timeout(call.host.to_owned()))??;
+        call.prompt.step(Step::Through { vpn });
+        Ok(Line {
+            stream: Box::new(stream),
+            is_patient: true,
+        })
+    }
+
+    /// No VPN says that this host is behind it. When it does not answer, the
+    /// person may know better.
+    async fn directly_or_ask(self: &Arc<Self>, call: &Call<'_>) -> Result<Line, Error> {
+        let has_vpns = self.store.vpns().is_ok_and(|vpns| !vpns.is_empty());
+        if call.way != Way::Automatic || call.cause != Cause::Person || !has_vpns {
+            return directly(call, PATIENCE).await;
+        }
+        let mut patience = FIRST_PATIENCE;
+        loop {
+            let error = match directly(call, patience).await {
+                Err(error) if may_need_vpn(&error) => error,
+                result => return result,
+            };
+            let question = Unanswered {
+                host: call.host.to_owned(),
+                problem: error.to_string(),
+            };
+            match call.prompt.choose_way(question).await {
+                Choice::Stop => return Err(error),
+                Choice::DirectlyAgain => patience = PATIENCE,
+                Choice::Vpn(id) => {
+                    let profile = self.store.vpn(id).map_err(|_| error)?;
+                    let live = self.live(&profile).ok_or(Error::Cancelled)?;
+                    let line = self.through(&live, call, true).await?;
+                    self.add_host(id, call.host);
+                    return Ok(line);
+                }
+            }
+        }
+    }
+}
+
+/// A host that refuses is there.
+fn may_need_vpn(error: &Error) -> bool {
+    matches!(error, Error::UnknownName(_) | Error::Timeout(_))
+        || matches!(error, Error::Unreachable { refused: false, .. })
+}
+
+async fn directly(call: &Call<'_>, patience: Duration) -> Result<Line, Error> {
+    let line = dial_directly(call.host, call.port, patience).await?;
+    call.prompt.step(Step::Direct);
+    Ok(line)
+}
+
+async fn connect_inside(
+    stack: &Stack,
+    host: &str,
+    port: u16,
+) -> Result<harborterm_vpn::TcpStream, Error> {
+    let addresses = match host.parse::<IpAddr>() {
+        Ok(address) => vec![address],
+        Err(_) => find_name(stack, host).await?,
+    };
+    let mut last = Error::UnknownName(host.to_owned());
+    for address in addresses {
+        match stack.connect(SocketAddr::new(address, port)).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Error::unreachable(host, port, &error),
+        }
+    }
+    Err(last)
+}
+
+/// Asks inside the VPN first. A gateway without name servers leaves that to the
+/// normal ones.
+async fn find_name(stack: &Stack, host: &str) -> Result<Vec<IpAddr>, Error> {
+    if let Ok(addresses) = stack.resolve(host).await
+        && !addresses.is_empty()
+    {
+        return Ok(addresses);
+    }
+    let found = tokio::net::lookup_host((host, 0)).await;
+    let found = found.map_err(|_| Error::UnknownName(host.to_owned()))?;
+    Ok(found.map(|address| address.ip()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use harborterm_core::HostAddress;
+    use harborterm_ssh::{Direct, Form, HostKey, KnownHosts, Link, Prompt, Secret, Target};
+    use harborterm_store::{Store, VpnProfile};
+    use harborterm_test_ssh_server::TestServer;
+    use harborterm_test_vpn_gateway::{HOST, Rules, TestGateway, USER};
+    use tauri::ipc::{Channel, InvokeResponseBody};
+
+    use super::*;
+    use crate::pane::Answer;
+
+    /// Somebody who wants to open a host, and picks this VPN for it when asked.
+    #[derive(Default)]
+    struct Person {
+        choice: Option<i64>,
+        steps: Mutex<Vec<Step>>,
+        asked: Mutex<Vec<Unanswered>>,
+    }
+
+    impl Prompt for Person {
+        fn accept_host_key(&self, _: HostKey) -> BoxFuture<'_, bool> {
+            Box::pin(std::future::ready(true))
+        }
+
+        fn fill_in(&self, _: Form) -> BoxFuture<'_, Option<Vec<Secret>>> {
+            Box::pin(std::future::ready(None))
+        }
+
+        fn choose_way(&self, question: Unanswered) -> BoxFuture<'_, Choice> {
+            lock(&self.asked).push(question);
+            Box::pin(std::future::ready(
+                self.choice.map_or(Choice::Stop, Choice::Vpn),
+            ))
+        }
+
+        fn step(&self, step: Step) {
+            lock(&self.steps).push(step);
+        }
+
+        fn notice(&self, _: &str) {}
+    }
+
+    struct World {
+        folder: tempfile::TempDir,
+        gateway: TestGateway,
+        host: TestServer,
+        vpns: Arc<Vpns>,
+        vpn: i64,
+    }
+
+    impl World {
+        /// `None` when this computer has no OpenConnect.
+        async fn new(added: &[&str]) -> Option<Self> {
+            if std::env::var_os("HARBORTERM_NEEDS_OPENCONNECT").is_none() {
+                harborterm_vpn::Library::find().ok()?;
+            }
+            let folder = tempfile::tempdir().unwrap();
+            let host = TestServer::start(0, Default::default()).await.unwrap();
+            let rules = Rules {
+                password: "correct".into(),
+                ports: HashMap::from([(22, host.port())]),
+                ..Rules::default()
+            };
+            let gateway = TestGateway::start(0, rules).await.unwrap();
+            let store = Arc::new(Store::open(&folder.path().join("hosts.db")).unwrap());
+            let profile = VpnProfile {
+                name: "Office".into(),
+                gateway: format!("https://127.0.0.1:{}", gateway.port()),
+                user: USER.into(),
+                certificate: gateway.fingerprint().into(),
+                added: added.iter().map(ToString::to_string).collect(),
+                ..VpnProfile::default()
+            };
+            let vpn = store.save_vpn(profile).unwrap().id.unwrap();
+            let known_hosts = Arc::new(KnownHosts::new(folder.path().join("known"), None));
+            let vpns = Arc::new(Vpns::new(store, known_hosts));
+            let world = Self {
+                folder,
+                gateway,
+                host,
+                vpns,
+                vpn,
+            };
+            world.answer_with("correct");
+            Some(world)
+        }
+
+        /// Stands in for the page.
+        fn answer_with(&self, password: &'static str) {
+            let vpns = Arc::downgrade(&self.vpns);
+            let vpn = self.vpn;
+            self.vpns.watch(Channel::new(move |event| {
+                let InvokeResponseBody::Json(event) = event else {
+                    return Ok(());
+                };
+                let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+                if let Some(question) = event["question"]["question"].as_u64() {
+                    let vpns = vpns.clone();
+                    let answer = Answer {
+                        values: vec![USER.into(), password.into()],
+                        ..Answer::default()
+                    };
+                    tokio::spawn(async move {
+                        let live = vpns.upgrade().and_then(|vpns| vpns.find(vpn)).unwrap();
+                        live.answer(question as u32, Some(answer));
+                    });
+                }
+                Ok(())
+            }));
+        }
+
+        async fn dial(
+            &self,
+            person: &Arc<Person>,
+            host: &str,
+            cause: Cause,
+        ) -> Result<Line, Error> {
+            let prompt: Arc<dyn Prompt> = person.clone();
+            let call = Call {
+                host,
+                port: 22,
+                way: Way::Automatic,
+                cause,
+                prompt: &prompt,
+            };
+            timeout(PATIENCE * 5, Ways(self.vpns.clone()).dial(call))
+                .await
+                .expect("the way takes forever")
+        }
+    }
+
+    fn steps(person: &Person) -> Vec<Step> {
+        std::mem::take(&mut lock(&person.steps))
+    }
+
+    async fn greeting(line: &mut Line) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut text = [0; 8];
+        line.stream.read_exact(&mut text).await.unwrap();
+        String::from_utf8_lossy(&text).into_owned()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_behind_a_vpn_switches_it_on() {
+        let Some(world) = World::new(&["198.18.77.0/24"]).await else {
+            return;
+        };
+        let vpn = world.vpn;
+        let person = Arc::<Person>::default();
+        let host = HOST.to_string();
+        let mut line = world.dial(&person, &host, Cause::Person).await.unwrap();
+        assert!(line.is_patient);
+        assert_eq!(greeting(&mut line).await, "SSH-2.0-");
+        let first = [
+            Step::TryDirectly { vpn },
+            Step::WaitForVpn {
+                vpn,
+                tried_directly: true,
+            },
+            Step::Through { vpn },
+        ];
+        assert_eq!(steps(&person), first);
+
+        // The VPN is on now, and its own name server knows the host.
+        let line = world.dial(&person, "db1.corp.test", Cause::Person).await;
+        assert!(line.unwrap().is_patient);
+        assert_eq!(steps(&person), [Step::Through { vpn }]);
+        assert_eq!(world.gateway.sign_ins(), 1);
+        let learned = world.vpns.store.vpn(vpn).unwrap().learned;
+        assert!(learned.domains.contains(&"corp.test".to_owned()));
+
+        // Switched off, only the person brings it back.
+        world.vpns.find(vpn).unwrap().switch_off().await;
+        let refused = world.dial(&person, &host, Cause::Retry).await.err();
+        assert!(refused.unwrap().needs_person());
+        assert_eq!(world.gateway.sign_ins(), 1);
+        world.dial(&person, &host, Cause::Person).await.unwrap();
+        assert_eq!(world.gateway.sign_ins(), 2);
+        // This computer is still on the same network, so there was no other
+        // direct try.
+        let again = Step::WaitForVpn {
+            vpn,
+            tried_directly: true,
+        };
+        assert_eq!(steps(&person), [again, Step::Through { vpn }]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_person_shows_the_way_to_an_unknown_host() {
+        let Some(world) = World::new(&[]).await else {
+            return;
+        };
+        let vpn = world.vpn;
+        let nobody = Arc::<Person>::default();
+        let host = HOST.to_string();
+        assert!(world.dial(&nobody, &host, Cause::Retry).await.is_err());
+        assert!(lock(&nobody.asked).is_empty());
+
+        let person = Arc::new(Person {
+            choice: Some(vpn),
+            ..Person::default()
+        });
+        world.dial(&person, &host, Cause::Person).await.unwrap();
+        assert_eq!(lock(&person.asked).len(), 1);
+        assert_eq!(world.vpns.store.vpn(vpn).unwrap().added, [&*host]);
+        world.dial(&person, &host, Cause::Person).await.unwrap();
+        assert_eq!(lock(&person.asked).len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn in_the_office_no_vpn_is_needed() {
+        let Some(world) = World::new(&["127.0.0.0/8"]).await else {
+            return;
+        };
+        let port = world.host.port();
+        let person = Arc::<Person>::default();
+        let prompt: Arc<dyn Prompt> = person.clone();
+        // Somebody has connected before, so the key of the host is known.
+        let address = format!("tester@127.0.0.1:{port}");
+        let target = Target {
+            address: HostAddress::parse(&address).unwrap(),
+            command: None,
+            keep_alive: Duration::ZERO,
+            way: Way::Direct,
+        };
+        let known_hosts = world.vpns.known_hosts.clone();
+        let link = Link::new(target, known_hosts, Arc::new(Direct));
+        // Nobody knows the password, but the key comes first.
+        let refused = link.connection(prompt.clone(), Cause::Person).await;
+        assert!(refused.is_err());
+        assert!(Path::exists(&world.folder.path().join("known")));
+
+        let call = Call {
+            host: "127.0.0.1",
+            port,
+            way: Way::Automatic,
+            cause: Cause::Person,
+            prompt: &prompt,
+        };
+        let line = Ways(world.vpns.clone()).dial(call).await.unwrap();
+        assert!(!line.is_patient);
+        let near = Step::TryDirectly { vpn: world.vpn };
+        assert_eq!(steps(&person), [near, Step::Direct]);
+        assert_eq!(world.gateway.sign_ins(), 0);
+    }
+}

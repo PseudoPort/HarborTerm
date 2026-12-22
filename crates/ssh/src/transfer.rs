@@ -20,7 +20,7 @@ use tokio::sync::{oneshot, watch};
 use crate::files::{ON_THE_WAY, Session, check_name, join};
 use crate::local::{changed, explain};
 use crate::shell::WAITS;
-use crate::{Error, Files};
+use crate::{Cause, Error, Files};
 
 /// Behind the name of a copy that is not complete.
 const PART: &str = ".harborterm-part";
@@ -387,7 +387,7 @@ impl Shared {
         loop {
             let before = work.safe();
             let result = async {
-                let session = self.files.session().await?;
+                let session = self.files.session(Cause::Retry).await?;
                 let mut screen = Reporter {
                     shared: self,
                     id,

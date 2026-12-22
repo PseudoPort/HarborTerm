@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use harborterm_core::HostAddress;
+use harborterm_core::{HostAddress, Way};
 use harborterm_ssh::{
-    Board, BoxFuture, Check, Conflict, Direction, Files, Form, HostKey, Kind, KnownHosts, Link,
-    Order, Prompt, Queue, Secret, State, Target, Transfer,
+    Board, BoxFuture, Check, Conflict, Direct, Direction, Files, Form, HostKey, Kind, KnownHosts,
+    Link, Order, Prompt, Queue, Secret, State, Target, Transfer,
 };
 use harborterm_test_ssh_server::{Cable, Rules, Shells, TestServer};
 use tokio::sync::Notify;
@@ -128,10 +128,13 @@ impl World {
         let target = Target {
             address: HostAddress::parse(&format!("tester@127.0.0.1:{port}")).unwrap(),
             command: None,
-            keep_alive: Duration::from_secs(30),
+            // Now and then macOS loses the end of a connection. Then only this
+            // shows that the cable is out.
+            keep_alive: Duration::from_secs(2),
+            way: Way::Automatic,
         };
         let known = KnownHosts::new(self.folder.path().join("known"), None);
-        let link = Arc::new(Link::new(target, Arc::new(known)));
+        let link = Arc::new(Link::new(target, Arc::new(known), Arc::new(Direct)));
         Arc::new(Files::new(link, self.person.clone()))
     }
 

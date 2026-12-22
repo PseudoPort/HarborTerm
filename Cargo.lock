@@ -1878,10 +1878,14 @@ dependencies = [
  "harborterm-core",
  "harborterm-ssh",
  "harborterm-store",
+ "harborterm-test-ssh-server",
+ "harborterm-test-vpn-gateway",
+ "harborterm-vpn",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
  "tokio",
 ]
 
@@ -1918,6 +1922,7 @@ dependencies = [
  "keyring",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
 ]

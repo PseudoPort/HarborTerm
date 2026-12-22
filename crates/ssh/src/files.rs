@@ -17,7 +17,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::link::Connection;
-use crate::{Error, Link, Prompt};
+use crate::{Cause, Error, Link, Prompt};
 
 /// How long the host may take to start with files, or to answer one request.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -106,8 +106,8 @@ impl Files {
     /// An empty path is the home folder.
     pub async fn list(&self, path: &str) -> Result<Folder, Error> {
         // The first try can find out that the connection is gone.
-        match self.session().await?.list(path).await {
-            Err(Error::Lost) => self.session().await?.list(path).await,
+        match self.session(Cause::Person).await?.list(path).await {
+            Err(Error::Lost) => self.session(Cause::Person).await?.list(path).await,
             result => result,
         }
     }
@@ -115,7 +115,7 @@ impl Files {
     pub async fn create_folder(&self, folder: &str, name: &str) -> Result<(), Error> {
         check_name(name)?;
         let path = join(folder, name);
-        let session = self.session().await?;
+        let session = self.session(Cause::Person).await?;
         session.explain(&path, session.sftp.create_dir(path.as_str()).await)
     }
 
@@ -130,7 +130,7 @@ impl Files {
     }
 
     /// The working session, or a new one. Only one caller connects.
-    pub(crate) async fn session(&self) -> Result<Arc<Session>, Error> {
+    pub(crate) async fn session(&self, cause: Cause) -> Result<Arc<Session>, Error> {
         let mut state = self.state.lock().await;
         if let Some(session) = &state.session
             && !session.is_closed()
@@ -138,13 +138,13 @@ impl Files {
             return Ok(session.clone());
         }
         state.session = None;
-        let connection = state.link.connection(self.prompt.clone()).await?;
+        let connection = state.link.connection(self.prompt.clone(), cause).await?;
         let is_first = connection.is_first_shell();
         let session = match Session::open(connection).await {
             // Some gateways allow only one shell for each connection.
             Err(_) if !is_first => {
                 state.link = Arc::new(state.link.separate().await);
-                let connection = state.link.connection(self.prompt.clone()).await?;
+                let connection = state.link.connection(self.prompt.clone(), cause).await?;
                 Session::open(connection).await?
             }
             session => session?,

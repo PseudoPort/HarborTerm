@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use harborterm_ssh::{Files, Input, KnownHosts, Link, Shell, Size, Target};
+use harborterm_ssh::{Dialer, Files, Input, KnownHosts, Link, Shell, Size, Target};
 use harborterm_store::Host;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -16,6 +16,7 @@ use crate::pane::{Answer, Pane};
 
 pub struct Shells {
     known_hosts: Arc<KnownHosts>,
+    dialer: Arc<dyn Dialer>,
     open: Mutex<Open>,
 }
 
@@ -27,9 +28,10 @@ struct Open {
 }
 
 impl Shells {
-    pub fn new(known_hosts: Arc<KnownHosts>) -> Self {
+    pub fn new(known_hosts: Arc<KnownHosts>, dialer: Arc<dyn Dialer>) -> Self {
         Self {
             known_hosts,
+            dialer,
             open: Mutex::default(),
         }
     }
@@ -52,7 +54,10 @@ impl Shells {
             .chain(browsers)
             .find(|link| *link.target() == target)
             .cloned()
-            .unwrap_or_else(|| Arc::new(Link::new(target, self.known_hosts.clone())))
+            .unwrap_or_else(|| {
+                let link = Link::new(target, self.known_hosts.clone(), self.dialer.clone());
+                Arc::new(link)
+            })
     }
 
     pub fn open_files(&self, target: Target, pane: Arc<Pane>) -> u32 {
@@ -113,6 +118,7 @@ pub fn target(host: Host) -> Result<Target, String> {
         address: host.target().map_err(|e| e.to_string())?,
         command: Some(host.command).filter(|command| !command.is_empty()),
         keep_alive: Duration::from_secs(host.keep_alive.into()),
+        way: host.way,
     })
 }
 

@@ -8,7 +8,18 @@ pub enum Error {
     #[error("{0} did not answer.")]
     Timeout(String),
     #[error("{host} cannot be reached: {reason}")]
-    Unreachable { host: String, reason: String },
+    Unreachable {
+        host: String,
+        reason: String,
+        /// The host itself has said no.
+        refused: bool,
+    },
+    #[error("The {vpn} VPN is not connected: {reason}.")]
+    Vpn {
+        vpn: String,
+        reason: String,
+        needs_person: bool,
+    },
     #[error("The host key of {0} was not accepted, so nothing was sent to it.")]
     HostKey(String),
     #[error("{host} did not accept the sign-in as {user}.")]
@@ -38,14 +49,15 @@ pub enum Error {
 impl Error {
     /// True when the same thing would happen again without the person.
     pub fn needs_person(&self) -> bool {
-        !matches!(
-            self,
+        match self {
+            Self::Vpn { needs_person, .. } => *needs_person,
             Self::UnknownName(_)
-                | Self::Timeout(_)
-                | Self::Unreachable { .. }
-                | Self::Lost
-                | Self::Ssh(_)
-        )
+            | Self::Timeout(_)
+            | Self::Unreachable { .. }
+            | Self::Lost
+            | Self::Ssh(_) => false,
+            _ => true,
+        }
     }
 }
 

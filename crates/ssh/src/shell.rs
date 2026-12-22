@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::link::Connection;
-use crate::{BoxFuture, Error, Link, Prompt};
+use crate::{BoxFuture, Cause, Error, Link, Prompt};
 
 /// Seconds before each new try after a lost connection. The last one repeats.
 pub(crate) const WAITS: [u64; 6] = [1, 2, 4, 8, 15, 30];
@@ -76,6 +76,7 @@ impl Shell {
             size: receive_size,
             connection: None,
             is_first: true,
+            cause: Cause::Person,
             typed: false,
             to_host: None,
         };
@@ -121,6 +122,7 @@ struct Run {
     connection: Option<Arc<Connection>>,
     /// No other shell came before this one on its connection.
     is_first: bool,
+    cause: Cause,
     typed: bool,
     to_host: Option<ChannelWriteHalf<Msg>>,
 }
@@ -165,7 +167,7 @@ impl Run {
                         Ok(End::Ended(code)) => {
                             let early = refused;
                             self.screen.status(Status::Ended { code, early });
-                            self.wait(None).await;
+                            self.cause = self.wait(None).await;
                             was_connected = false;
                             continue;
                         }
@@ -189,7 +191,7 @@ impl Run {
                 self.screen.status(Status::Failed { problem });
                 None
             };
-            self.wait(delay).await;
+            self.cause = self.wait(delay).await;
         }
     }
 
@@ -199,7 +201,7 @@ impl Run {
     }
 
     /// Until the time is over, or the person does not want to wait.
-    async fn wait(&mut self, delay: Option<Duration>) {
+    async fn wait(&mut self, delay: Option<Duration>) -> Cause {
         let timer = async {
             match delay {
                 Some(delay) => tokio::time::sleep(delay).await,
@@ -209,10 +211,10 @@ impl Run {
         tokio::pin!(timer);
         loop {
             tokio::select! {
-                () = &mut timer => return,
+                () = &mut timer => return Cause::Retry,
                 Some(input) = self.input.recv() => {
                     if let Input::Reconnect = input {
-                        return;
+                        return Cause::Person;
                     }
                 }
             }
@@ -220,7 +222,10 @@ impl Run {
     }
 
     async fn connect(&mut self) -> Result<Arc<Connection>, Error> {
-        let connection = self.link.connection(self.screen.clone()).await?;
+        let connection = self
+            .link
+            .connection(self.screen.clone(), self.cause)
+            .await?;
         self.is_first = connection.is_first_shell();
         Ok(self.connection.insert(connection).clone())
     }

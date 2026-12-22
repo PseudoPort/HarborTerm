@@ -1,22 +1,28 @@
+mod dialer;
 mod files;
 mod pane;
+mod questions;
 mod shells;
+mod vpns;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use harborterm_core::{HostAddress, Route, pick_route};
 use harborterm_ssh::KnownHosts;
-use harborterm_store::{Host, Hosts};
+use harborterm_store::{Host, Store};
 use serde::Serialize;
 use tauri::webview::PageLoadEvent;
-use tauri::{Manager, State, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, State, WebviewWindowBuilder};
 
+use crate::dialer::Ways;
 use crate::shells::Shells;
+use crate::vpns::Vpns;
 
 struct App {
-    hosts: Hosts,
+    store: Arc<Store>,
     shells: Shells,
+    vpns: Arc<Vpns>,
 }
 
 #[derive(Serialize)]
@@ -27,26 +33,27 @@ struct AddressPreview {
 
 /// Reads an address and says which way it would connect. Opens nothing.
 #[tauri::command]
-fn preview_address(input: &str) -> Result<AddressPreview, String> {
+fn preview_address(app: State<'_, App>, input: &str) -> Result<AddressPreview, String> {
     let address = HostAddress::parse(input).map_err(|e| e.to_string())?;
-    // There are no VPN profiles yet, so every host goes directly.
-    let route = pick_route(&address.host, &[]);
+    // Only the first host on the way needs a route of its own.
+    let first = address.jump_hosts.first().map(|hop| &hop.host);
+    let route = pick_route(first.unwrap_or(&address.host), &app.vpns.scopes());
     Ok(AddressPreview { address, route })
 }
 
 #[tauri::command]
 fn list_hosts(app: State<'_, App>) -> Result<Vec<Host>, String> {
-    app.hosts.all().map_err(|e| e.to_string())
+    app.store.hosts().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn save_host(app: State<'_, App>, host: Host) -> Result<Host, String> {
-    app.hosts.save(host).map_err(|e| e.to_string())
+    app.store.save_host(host).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_host(app: State<'_, App>, id: i64) -> Result<(), String> {
-    app.hosts.delete(id).map_err(|e| e.to_string())
+    app.store.delete_host(id).map_err(|e| e.to_string())
 }
 
 /// A folder of its own keeps a test apart from the real hosts.
@@ -62,9 +69,13 @@ fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&folder)?;
     let shared = app.path().home_dir()?.join(".ssh").join("known_hosts");
     let known_hosts = KnownHosts::new(folder.join("known_hosts"), Some(shared));
+    let known_hosts = Arc::new(known_hosts);
+    let store = Arc::new(Store::open(&folder.join("hosts.db"))?);
+    let vpns = Arc::new(Vpns::new(store.clone(), known_hosts.clone()));
     app.manage(App {
-        hosts: Hosts::open(&folder.join("hosts.db"))?,
-        shells: Shells::new(Arc::new(known_hosts)),
+        store,
+        shells: Shells::new(known_hosts, Arc::new(Ways(vpns.clone()))),
+        vpns,
     });
 
     // The page asks for its hosts at once, so the window comes last.
@@ -108,7 +119,22 @@ pub fn run() {
             files::cancel_transfer,
             files::clear_transfers,
             files::answer_files,
+            vpns::list_vpns,
+            vpns::save_vpn,
+            vpns::delete_vpn,
+            vpns::watch_vpns,
+            vpns::connect_vpn,
+            vpns::disconnect_vpn,
+            vpns::answer_vpn,
         ])
-        .run(tauri::generate_context!())
-        .expect("HarborTerm could not start");
+        .build(tauri::generate_context!())
+        .expect("HarborTerm could not start")
+        .run(|app, event| {
+            // The window is already gone, so nobody notices the wait.
+            if let RunEvent::Exit = event {
+                let app = app.state::<App>();
+                app.shells.close_all();
+                tauri::async_runtime::block_on(app.vpns.close());
+            }
+        });
 }

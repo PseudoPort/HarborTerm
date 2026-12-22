@@ -4,10 +4,10 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use harborterm_core::HostAddress;
+use harborterm_core::{HostAddress, Way};
 use harborterm_ssh::{
-    BoxFuture, Form, HostKey, Input, KnownHosts, Link, Prompt, Screen, Secret, SecretId, Shell,
-    Size, Status, Target,
+    BoxFuture, Direct, Form, HostKey, Input, KnownHosts, Link, Prompt, Screen, Secret, SecretId,
+    Shell, Size, Status, Target,
 };
 use harborterm_test_ssh_server::{Cable, Rules, Shells, TestServer};
 use russh::keys::ssh_key::LineEnding;
@@ -146,8 +146,9 @@ impl Home {
             address: HostAddress::parse(address).unwrap(),
             command: command.map(str::to_owned),
             keep_alive: Duration::from_secs(30),
+            way: Way::Automatic,
         };
-        Arc::new(Link::new(target, self.known_hosts()))
+        Arc::new(Link::new(target, self.known_hosts(), Arc::new(Direct)))
     }
 
     /// Writes a new key to a file.

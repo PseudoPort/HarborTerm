@@ -1,38 +1,9 @@
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 use harborterm_core::address::{Hop, parse_jump_hosts};
-use harborterm_core::{AddressError, HostAddress};
-use rusqlite::{Connection, Row, named_params};
+use harborterm_core::{HostAddress, Way};
+use rusqlite::{Row, named_params};
 use serde::{Deserialize, Serialize};
 
-/// One step per version. Add new ones at the end, and never change an old one.
-const STEPS: [&str; 1] = ["
-    CREATE TABLE host (
-        id INTEGER PRIMARY KEY,
-        name TEXT NOT NULL,
-        folder TEXT NOT NULL,
-        address TEXT NOT NULL,
-        key_file TEXT NOT NULL,
-        jump_hosts TEXT NOT NULL,
-        command TEXT NOT NULL,
-        keep_alive INTEGER NOT NULL
-    ) STRICT;
-"];
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    Address(#[from] AddressError),
-    #[error("Jump host: {0}")]
-    JumpHost(AddressError),
-    #[error("The list of hosts cannot be used: {0}")]
-    Database(#[from] rusqlite::Error),
-    #[error("The list of hosts comes from a newer HarborTerm. Update this one first.")]
-    TooNew,
-    #[error("This host is not in the list any more.")]
-    Gone,
-}
+use crate::{Error, Store};
 
 /// A host as the person fills it in. Empty text means "not set".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +22,12 @@ pub struct Host {
     pub command: String,
     /// Seconds between two signs of life. 0 sends none.
     pub keep_alive: u32,
+    #[serde(default)]
+    pub way: Way,
 }
+
+/// In the place of a VPN's number, which starts at 1.
+const DIRECT: i64 = 0;
 
 impl Host {
     /// Where it connects to. The fields count before the options of a pasted
@@ -85,6 +61,7 @@ impl Host {
             jump_hosts: jump_hosts.join(", "),
             command: self.command.trim().to_owned(),
             keep_alive: self.keep_alive,
+            way: self.way,
             address: Hop {
                 user: target.user,
                 host: target.host,
@@ -95,33 +72,9 @@ impl Host {
     }
 }
 
-pub struct Hosts {
-    database: Mutex<Connection>,
-}
-
-impl Hosts {
-    pub fn open(file: &Path) -> Result<Self, Error> {
-        let mut database = Connection::open(file)?;
-        let version: u16 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let steps = STEPS.get(version.into()..).ok_or(Error::TooNew)?;
-        let change = database.transaction()?;
-        for step in steps {
-            change.execute_batch(step)?;
-        }
-        change.pragma_update(None, "user_version", STEPS.len() as i64)?;
-        change.commit()?;
-        Ok(Self {
-            database: Mutex::new(database),
-        })
-    }
-
-    fn database(&self) -> MutexGuard<'_, Connection> {
-        // Every change is one statement, so a panic leaves nothing half done.
-        self.database.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
+impl Store {
     /// All of them, with the ones without a group first.
-    pub fn all(&self) -> Result<Vec<Host>, Error> {
+    pub fn hosts(&self) -> Result<Vec<Host>, Error> {
         let database = self.database();
         let mut query = database.prepare(
             "SELECT * FROM host ORDER BY folder COLLATE NOCASE, name COLLATE NOCASE, id",
@@ -131,18 +84,18 @@ impl Hosts {
     }
 
     /// Adds it, or changes the one with the same number.
-    pub fn save(&self, host: Host) -> Result<Host, Error> {
+    pub fn save_host(&self, host: Host) -> Result<Host, Error> {
         let mut host = host.tidy()?;
         let database = self.database();
         let mut statement = database.prepare(match host.id {
             None => {
                 "INSERT INTO host VALUES (:id, :name, :folder, :address, :key_file,
-                    :jump_hosts, :command, :keep_alive)"
+                    :jump_hosts, :command, :keep_alive, :way)"
             }
             Some(_) => {
                 "UPDATE host SET name = :name, folder = :folder, address = :address,
                     key_file = :key_file, jump_hosts = :jump_hosts, command = :command,
-                    keep_alive = :keep_alive WHERE id = :id"
+                    keep_alive = :keep_alive, way = :way WHERE id = :id"
             }
         })?;
         let changed = statement.execute(named_params! {
@@ -154,6 +107,11 @@ impl Hosts {
             ":jump_hosts": host.jump_hosts,
             ":command": host.command,
             ":keep_alive": host.keep_alive,
+            ":way": match host.way {
+                Way::Automatic => None,
+                Way::Direct => Some(DIRECT),
+                Way::Vpn(id) => Some(id),
+            },
         })?;
         if changed == 0 {
             return Err(Error::Gone);
@@ -162,7 +120,7 @@ impl Hosts {
         Ok(host)
     }
 
-    pub fn delete(&self, id: i64) -> Result<(), Error> {
+    pub fn delete_host(&self, id: i64) -> Result<(), Error> {
         self.database()
             .execute("DELETE FROM host WHERE id = ?", [id])?;
         Ok(())
@@ -179,11 +137,18 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Host> {
         jump_hosts: row.get("jump_hosts")?,
         command: row.get("command")?,
         keep_alive: row.get("keep_alive")?,
+        way: match row.get("way")? {
+            None => Way::Automatic,
+            Some(DIRECT) => Way::Direct,
+            Some(id) => Way::Vpn(id),
+        },
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+
     use super::*;
 
     fn host(name: &str, group: &str, address: &str) -> Host {
@@ -200,15 +165,15 @@ mod tests {
     fn hosts_stay_after_a_restart() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("hosts.db");
-        let hosts = Hosts::open(&file).unwrap();
-        let web = hosts.save(host("web", "", "deploy@web-01")).unwrap();
-        let app = hosts.save(host("app", "Office", "app-02")).unwrap();
-        let nas = hosts.save(host("NAS", "", "nas.example.net")).unwrap();
-        drop(hosts);
+        let store = Store::open(&file).unwrap();
+        let web = store.save_host(host("web", "", "deploy@web-01")).unwrap();
+        let app = store.save_host(host("app", "Office", "app-02")).unwrap();
+        let nas = store.save_host(host("NAS", "", "nas.example.net")).unwrap();
+        drop(store);
 
-        let hosts = Hosts::open(&file).unwrap();
+        let store = Store::open(&file).unwrap();
         assert_eq!(
-            hosts.all().unwrap(),
+            store.hosts().unwrap(),
             [nas.clone(), web.clone(), app.clone()]
         );
 
@@ -216,19 +181,19 @@ mod tests {
             name: "web server".into(),
             ..web.clone()
         };
-        assert_eq!(hosts.save(changed.clone()).unwrap(), changed);
+        assert_eq!(store.save_host(changed.clone()).unwrap(), changed);
 
-        hosts.delete(app.id.unwrap()).unwrap();
-        assert!(matches!(hosts.save(app), Err(Error::Gone)));
-        assert_eq!(hosts.all().unwrap(), [nas, changed]);
+        store.delete_host(app.id.unwrap()).unwrap();
+        assert!(matches!(store.save_host(app), Err(Error::Gone)));
+        assert_eq!(store.hosts().unwrap(), [nas, changed]);
     }
 
     #[test]
     fn a_pasted_command_fills_the_fields() {
         let folder = tempfile::tempdir().unwrap();
-        let hosts = Hosts::open(&folder.path().join("hosts.db")).unwrap();
+        let store = Store::open(&folder.path().join("hosts.db")).unwrap();
         let command = "ssh -p 2222 -i ~/.ssh/id_work -J jump@bastion,gate deploy@Web-01";
-        let saved = hosts.save(host(" ", "", command)).unwrap();
+        let saved = store.save_host(host(" ", "", command)).unwrap();
         assert_eq!(saved.name, "web-01");
         assert_eq!(saved.address, "deploy@web-01:2222");
         assert_eq!(saved.key_file, "~/.ssh/id_work");
@@ -242,14 +207,14 @@ mod tests {
     #[test]
     fn mistakes_are_not_saved() {
         let folder = tempfile::tempdir().unwrap();
-        let hosts = Hosts::open(&folder.path().join("hosts.db")).unwrap();
-        assert!(hosts.save(host("web", "", "web 01")).is_err());
+        let store = Store::open(&folder.path().join("hosts.db")).unwrap();
+        assert!(store.save_host(host("web", "", "web 01")).is_err());
         let jump = Host {
             jump_hosts: "a,,b".into(),
             ..host("web", "", "web-01")
         };
-        assert!(hosts.save(jump).is_err());
-        assert!(hosts.all().unwrap().is_empty());
+        assert!(store.save_host(jump).is_err());
+        assert!(store.hosts().unwrap().is_empty());
     }
 
     #[test]
@@ -259,6 +224,6 @@ mod tests {
         let database = Connection::open(&file).unwrap();
         database.pragma_update(None, "user_version", 99).unwrap();
         drop(database);
-        assert!(matches!(Hosts::open(&file), Err(Error::TooNew)));
+        assert!(matches!(Store::open(&file), Err(Error::TooNew)));
     }
 }

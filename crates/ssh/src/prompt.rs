@@ -1,6 +1,6 @@
 use std::pin::Pin;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// Text that is wiped from memory after use.
@@ -17,6 +17,14 @@ pub trait Prompt: Send + Sync + 'static {
     /// Returns one answer per field, or `None` to stop.
     fn fill_in(&self, form: Form) -> BoxFuture<'_, Option<Vec<Secret>>>;
 
+    /// The host does not answer, and nothing says that it is behind a VPN.
+    fn choose_way(&self, _question: Unanswered) -> BoxFuture<'_, Choice> {
+        Box::pin(std::future::ready(Choice::Stop))
+    }
+
+    /// How far the connection is on its way to the first host.
+    fn step(&self, _step: Step) {}
+
     /// A text that the host shows before the sign-in.
     fn notice(&self, _text: &str) {}
 }
@@ -31,6 +39,41 @@ pub struct HostKey {
     /// The keys this host had before. Not empty means that the key has changed,
     /// which can be an attack.
     pub known: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unanswered {
+    pub host: String,
+    pub problem: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", content = "vpn", rename_all = "camelCase")]
+pub enum Choice {
+    Vpn(i64),
+    DirectlyAgain,
+    Stop,
+}
+
+/// The numbers belong to the VPN profiles of the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Step {
+    /// The host is behind this VPN. Maybe the computer is there as well.
+    TryDirectly {
+        vpn: i64,
+    },
+    /// This VPN has to connect first.
+    WaitForVpn {
+        vpn: i64,
+        tried_directly: bool,
+    },
+    /// The way is open.
+    Direct,
+    Through {
+        vpn: i64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

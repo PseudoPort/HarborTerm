@@ -5,7 +5,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use harborterm_core::address::Hop;
 use harborterm_ssh::{
-    Board, BoxFuture, Form, HostKey, Prompt, Screen, Secret, SecretId, Status, Transfer,
+    Board, BoxFuture, Choice, Form, HostKey, Prompt, Screen, Secret, SecretId, Status, Step,
+    Transfer, Unanswered,
 };
 use harborterm_store::keychain;
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,14 @@ struct Question {
     answer: Option<oneshot::Sender<Option<Answer>>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 pub struct Answer {
     /// One for each field. A host key has none.
-    values: Vec<String>,
-    remember: bool,
+    pub values: Vec<String>,
+    pub remember: bool,
+    /// Only for the question about the way.
+    pub way: Option<Choice>,
 }
 
 #[derive(Serialize)]
@@ -55,6 +59,14 @@ enum Event {
         question: u32,
         form: Form,
         remembered: bool,
+    },
+    /// No VPN is known to lead to this host, and it does not answer.
+    Unanswered {
+        question: u32,
+        unanswered: Unanswered,
+    },
+    Step {
+        step: Step,
     },
     Transfer {
         transfer: Transfer,
@@ -181,7 +193,9 @@ impl Prompt for Pane {
                 form,
                 remembered,
             };
-            let Answer { values, remember } = self.ask(ask).await?;
+            let Answer {
+                values, remember, ..
+            } = self.ask(ask).await?;
             let values: Vec<_> = values.into_iter().map(Secret::new).collect();
             if let (Some(id), [value]) = (secret, values.as_slice()) {
                 let mut list = lock(&self.remember);
@@ -192,6 +206,21 @@ impl Prompt for Pane {
             }
             Some(values)
         })
+    }
+
+    fn choose_way(&self, unanswered: Unanswered) -> BoxFuture<'_, Choice> {
+        Box::pin(async move {
+            let ask = |question| Event::Unanswered {
+                question,
+                unanswered,
+            };
+            let answer = self.ask(ask).await;
+            answer.and_then(|answer| answer.way).unwrap_or(Choice::Stop)
+        })
+    }
+
+    fn step(&self, step: Step) {
+        send(&self.events, &Event::Step { step });
     }
 
     fn notice(&self, text: &str) {
@@ -246,12 +275,7 @@ mod tests {
     #[tokio::test]
     async fn a_late_answer_does_not_accept_the_next_question() {
         let pane = std::sync::Arc::new(Pane::new(Channel::new(|_| Ok(()))));
-        let yes = || {
-            Some(Answer {
-                values: Vec::new(),
-                remember: false,
-            })
-        };
+        let yes = || Some(Answer::default());
         let key = |host: &str| HostKey {
             host: host.into(),
             port: 22,
