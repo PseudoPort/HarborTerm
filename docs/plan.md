@@ -42,7 +42,8 @@ SSH works in the app since M2, and it needs no VPN. These checks ran on Windows 
 | Lost connection | Comes back by itself after 1, 2, 4, 8, 15 and then every 30 seconds, without a question |
 | Saved password | Kept in the password store of the system, and forgotten when you say so |
 | 100,000 lines of output | Drawn in about a second, with a debug build |
-| OpenSSH servers, keys in an SSH agent, copy and paste, and the Mac | Not tested yet |
+| On a Mac | The automatic tests pass. A terminal, a split and a saved password work in the app |
+| OpenSSH servers, keys in an SSH agent, and copy and paste | Not tested yet |
 
 New host keys go into HarborTerm's own list. It reads `~/.ssh/known_hosts` as well, but never writes to it.
 
@@ -55,6 +56,25 @@ node tools/test-app/test.mjs
 ```
 
 The app keeps its hosts in your user folder. Set `HARBORTERM_DATA` to use another folder.
+
+## Files over SFTP
+
+The Files view works since M3: your computer on the left, the host on the right, and the transfers below. It uses the SSH connection of an open terminal, so there is no second sign-in. These checks ran on a Mac against the small SSH server from this repository.
+
+| Check | Result |
+| --- | --- |
+| 80 MB upload in the app, with the connection cut on the way | Goes on by itself from where it stopped, and the checksum matches |
+| 60 MB upload and download in an automatic test, with the connection cut on the way | The same |
+| Upload whose tab was closed halfway | Goes on from there when you upload the file again |
+| Folder with 41 files | Arrives complete |
+| File that is already there | Never replaced without a question |
+| Pause, cancel, and a new folder | Work. Cancel also removes the half copy |
+| `sftp-server` of OpenSSH, as macOS has it | Works in an automatic test |
+| The Files view on Windows, and a real OpenSSH host | Not tested yet |
+
+- **Half copies:** a file grows as `name.harborterm-part` and gets its real name at the end. A file with the real name is always complete.
+- **Checksum:** the host runs `sha256sum` or `shasum`, and the app compares the result with its own. A host that has neither gets a check of the size. In a folder, only files that went on after a break get a checksum.
+- **Lost connection:** the app tries again after 1, 2, 4, 8, 15 and then every 30 seconds, like a terminal.
 
 ## VPN without administrator rights
 

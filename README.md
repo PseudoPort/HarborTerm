@@ -2,7 +2,7 @@
 
 HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which comes on only when a host needs it.
 
-> **Status: early development.** There is nothing to download yet. SSH works in tabs and splits when you run the app from the source. File transfer is not built yet, and the VPN works only in [a command-line test](docs/plan.md#tested-so-far). The [build plan](docs/plan.md) shows what comes next.
+> **Status: early development.** There is nothing to download yet. SSH works in tabs and splits, and SFTP in two panes, when you run the app from the source. The VPN works only in [a command-line test](docs/plan.md#tested-so-far). The [build plan](docs/plan.md) shows what comes next.
 
 ![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](docs/images/system-map.png)
 
@@ -53,6 +53,8 @@ npm run tauri dev
 | Find in the terminal | Ctrl+Shift+F | Cmd+F |
 
 Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal.
+
+In a list of files, Enter opens a folder and Backspace goes up. Shift selects a range, and Ctrl (Cmd on a Mac) selects one more.
 
 ## Built with
 

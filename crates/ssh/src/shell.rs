@@ -10,7 +10,7 @@ use crate::link::Connection;
 use crate::{BoxFuture, Error, Link, Prompt};
 
 /// Seconds before each new try after a lost connection. The last one repeats.
-const WAITS: [u64; 6] = [1, 2, 4, 8, 15, 30];
+pub(crate) const WAITS: [u64; 6] = [1, 2, 4, 8, 15, 30];
 
 /// One terminal on the screen.
 pub trait Screen: Prompt {

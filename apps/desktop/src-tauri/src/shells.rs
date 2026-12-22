@@ -1,15 +1,17 @@
-//! The open terminals, and what the page can do with them.
+//! The open terminals, and what the page can do with them. The open file
+//! browsers are here too, because they share the sign-in.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use harborterm_ssh::{Input, KnownHosts, Link, Shell, Size, Target};
+use harborterm_ssh::{Files, Input, KnownHosts, Link, Shell, Size, Target};
 use harborterm_store::Host;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use crate::App;
+use crate::files::Browser;
 use crate::pane::{Answer, Pane};
 
 pub struct Shells {
@@ -21,6 +23,7 @@ pub struct Shells {
 struct Open {
     last: u32,
     shells: HashMap<u32, (Shell, Arc<Pane>)>,
+    browsers: HashMap<u32, (Arc<Link>, Browser)>,
 }
 
 impl Shells {
@@ -32,23 +35,48 @@ impl Shells {
     }
 
     pub fn close_all(&self) {
-        self.lock().shells.clear();
+        let mut open = self.lock();
+        open.shells.clear();
+        open.browsers.clear();
     }
 
     fn lock(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Shells on the same host share one sign-in.
-    fn open(&self, target: Target, pane: Arc<Pane>, size: Size) -> u32 {
-        let mut open = self.lock();
-        let link = open
-            .shells
-            .values()
-            .map(|(shell, _)| shell.link())
+    /// Shells and files on the same host share one sign-in.
+    fn link(&self, open: &Open, target: Target) -> Arc<Link> {
+        let shells = open.shells.values().map(|(shell, _)| shell.link());
+        let browsers = open.browsers.values().map(|(link, _)| link);
+        shells
+            .chain(browsers)
             .find(|link| *link.target() == target)
             .cloned()
-            .unwrap_or_else(|| Arc::new(Link::new(target, self.known_hosts.clone())));
+            .unwrap_or_else(|| Arc::new(Link::new(target, self.known_hosts.clone())))
+    }
+
+    pub fn open_files(&self, target: Target, pane: Arc<Pane>) -> u32 {
+        let mut open = self.lock();
+        let link = self.link(&open, target);
+        let browser = Browser::new(Files::new(link.clone(), pane.clone()), pane);
+        open.last += 1;
+        let id = open.last;
+        open.browsers.insert(id, (link, browser));
+        id
+    }
+
+    pub fn close_files(&self, id: u32) {
+        self.lock().browsers.remove(&id);
+    }
+
+    pub fn with_files<T>(&self, id: u32, act: impl FnOnce(&Browser) -> T) -> Option<T> {
+        let open = self.lock();
+        open.browsers.get(&id).map(|(_, browser)| act(browser))
+    }
+
+    fn open(&self, target: Target, pane: Arc<Pane>, size: Size) -> u32 {
+        let mut open = self.lock();
+        let link = self.link(&open, target);
         let shell = Shell::open(link, pane.clone(), size);
         open.last += 1;
         let id = open.last;
@@ -76,13 +104,16 @@ pub async fn open_shell(
     size: Size,
     events: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    let target = Target {
+    let pane = Arc::new(Pane::new(events));
+    Ok(app.shells.open(target(host)?, pane, size))
+}
+
+pub fn target(host: Host) -> Result<Target, String> {
+    Ok(Target {
         address: host.target().map_err(|e| e.to_string())?,
         command: Some(host.command).filter(|command| !command.is_empty()),
         keep_alive: Duration::from_secs(host.keep_alive.into()),
-    };
-    let pane = Arc::new(Pane::new(events));
-    Ok(app.shells.open(target, pane, size))
+    })
 }
 
 #[tauri::command]

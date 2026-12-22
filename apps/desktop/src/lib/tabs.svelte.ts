@@ -2,6 +2,10 @@ import type { Host, Question, Size, Status } from "./api";
 
 let lastId = 0;
 
+export function newTabId(): number {
+  return ++lastId;
+}
+
 /** What the rest of the app can ask of a terminal. */
 export interface Controls {
   focus(): void;

@@ -1,6 +1,6 @@
 [package]
 name = "harborterm-test-ssh-server"
-description = "A small SSH server for tests. It never starts a program."
+description = "A small SSH server for tests."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,9 @@ publish.workspace = true
 [dependencies]
 rand.workspace = true
 russh.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+russh-sftp.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

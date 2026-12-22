@@ -1,11 +1,18 @@
-//! A small SSH server for tests. It never starts a program.
+//! A small SSH server for tests. It never starts a program, except for the
+//! SFTP server that a test names in its rules.
 //!
 //! Its shell knows a few commands: `size` prints the size of the terminal,
 //! `count 5` prints five numbered lines, `hostname` greets and `exit 3` ends
 //! with code 3. `send 20`, without a terminal, sends 20 MB.
+//!
+//! With a folder in its rules, it also offers the files in it over SFTP.
+
+mod files;
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -29,6 +36,13 @@ pub struct Rules {
     /// A one-time code, asked after the password in the same conversation.
     pub code: Option<String>,
     pub shells: Shells,
+    /// This folder is the whole disk of the host.
+    pub files: Option<PathBuf>,
+    /// Answers in place of our own SFTP, such as the one from OpenSSH. It sees
+    /// the whole disk of this computer, so `files` has to be `/`.
+    pub sftp_program: Option<PathBuf>,
+    /// The host has no command for checksums.
+    pub no_checksums: bool,
 }
 
 /// Which shells may run on one connection.
@@ -217,6 +231,7 @@ impl server::Server for Server {
             password_was_right: false,
             had_a_shell: false,
             shells: HashMap::new(),
+            channels: HashMap::new(),
         }
     }
 }
@@ -226,6 +241,8 @@ struct Visitor {
     password_was_right: bool,
     had_a_shell: bool,
     shells: HashMap<ChannelId, Shell>,
+    /// Those that do not have a job yet.
+    channels: HashMap<ChannelId, Channel<Msg>>,
 }
 
 #[derive(Default)]
@@ -233,6 +250,7 @@ struct Shell {
     columns: u32,
     rows: u32,
     line: String,
+    is_sftp: bool,
     /// Counts this shell while it is open.
     _open: Option<Arc<()>>,
 }
@@ -321,6 +339,7 @@ impl server::Handler for Visitor {
             ..Shell::default()
         };
         self.shells.insert(channel.id(), shell);
+        self.channels.insert(channel.id(), channel);
         reply.accept().await;
         Ok(())
     }
@@ -331,6 +350,7 @@ impl server::Handler for Visitor {
         _: &mut Session,
     ) -> Result<(), russh::Error> {
         self.shells.remove(&channel);
+        self.channels.remove(&channel);
         Ok(())
     }
 
@@ -391,6 +411,7 @@ impl server::Handler for Visitor {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.channels.remove(&channel);
         session.channel_success(channel)?;
         let is_first = !std::mem::replace(&mut self.had_a_shell, true);
         let may_run = match self.server.rules.shells {
@@ -413,14 +434,54 @@ impl server::Handler for Visitor {
         command: &[u8],
         session: &mut Session,
     ) -> Result<(), russh::Error> {
+        self.channels.remove(&channel);
         session.channel_success(channel)?;
         let command = String::from_utf8_lossy(command).into_owned();
         let handle = session.handle();
+        let rules = &self.server.rules;
+        let disk = rules.files.clone().filter(|_| !rules.no_checksums);
         tokio::spawn(async move {
-            let code = exec(&handle, channel, &command).await;
+            let code = exec(&handle, channel, &command, disk).await;
             finish(&handle, channel, code).await;
         });
         Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), russh::Error> {
+        let stream = self.channels.remove(&channel);
+        match (&self.server.rules.files, stream) {
+            (Some(folder), Some(stream)) if name == "sftp" => {
+                if let Some(shell) = self.shells.get_mut(&channel) {
+                    shell.is_sftp = true;
+                }
+                session.channel_success(channel)?;
+                let mut stream = stream.into_stream();
+                let Some(program) = &self.server.rules.sftp_program else {
+                    let files = files::Files::new(folder.clone());
+                    russh_sftp::server::run(stream, files).await;
+                    return Ok(());
+                };
+                let mut program = tokio::process::Command::new(program)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()?;
+                if let (Some(input), Some(output)) = (program.stdin.take(), program.stdout.take()) {
+                    tokio::spawn(async move {
+                        let mut pipes = tokio::io::join(output, input);
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut pipes).await;
+                        drop(program);
+                    });
+                }
+                Ok(())
+            }
+            _ => session.channel_failure(channel),
+        }
     }
 
     async fn data(
@@ -429,7 +490,8 @@ impl server::Handler for Visitor {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), russh::Error> {
-        let Some(shell) = self.shells.get_mut(&channel) else {
+        let shell = self.shells.get_mut(&channel);
+        let Some(shell) = shell.filter(|shell| !shell.is_sftp) else {
             return Ok(());
         };
         for character in String::from_utf8_lossy(data).chars() {
@@ -482,8 +544,20 @@ impl Visitor {
     }
 }
 
-async fn exec(handle: &Handle, channel: ChannelId, command: &str) -> u32 {
+async fn exec(handle: &Handle, channel: ChannelId, command: &str, disk: Option<PathBuf>) -> u32 {
     match command.split_once(' ') {
+        Some(("sha256sum", file)) if disk.is_some() => {
+            let file = file.trim_start_matches("< ");
+            match disk.and_then(|disk| files::checksum(&disk, file)) {
+                Some(hash) => {
+                    let _ = handle
+                        .data(channel, format!("{hash}  -\n").into_bytes())
+                        .await;
+                    0
+                }
+                None => 1,
+            }
+        }
         None if command == "hostname" => {
             let _ = handle.data(channel, &b"internal-test-host\n"[..]).await;
             0

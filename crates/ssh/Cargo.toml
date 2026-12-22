@@ -1,6 +1,6 @@
 [package]
 name = "harborterm-ssh"
-description = "SSH shells that come back after a lost connection."
+description = "SSH shells and file transfers that come back after a lost connection."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,9 +11,11 @@ publish.workspace = true
 [dependencies]
 harborterm-core.workspace = true
 russh.workspace = true
+russh-sftp.workspace = true
 serde.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 zeroize.workspace = true
 
 [dev-dependencies]

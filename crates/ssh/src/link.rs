@@ -201,7 +201,7 @@ impl Connection {
         }
     }
 
-    /// True for the first shell that asks.
+    /// True for the first shell or file browser that asks.
     pub(crate) fn is_first_shell(&self) -> bool {
         !self.had_a_shell.swap(true, Ordering::Relaxed)
     }

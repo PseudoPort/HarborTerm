@@ -88,6 +88,60 @@ export interface Answer {
   remember: boolean;
 }
 
+export interface Folder {
+  path: string;
+  parent: string | null;
+  entries: Entry[];
+}
+
+export interface Entry {
+  name: string;
+  /** A link counts as what it leads to. */
+  kind: "folder" | "file" | "other";
+  size: number;
+  /** Seconds since 1970. */
+  changed: number | null;
+  rights: string | null;
+}
+
+export type Direction = "upload" | "download";
+
+export interface Order {
+  direction: Direction;
+  fromFolder: string;
+  name: string;
+  toFolder: string;
+}
+
+export interface Transfer {
+  id: number;
+  direction: Direction;
+  name: string;
+  isFolder: boolean;
+  files: number;
+  size: number;
+  sent: number;
+  skipped: number;
+  state: TransferState;
+}
+
+export type TransferState =
+  | { kind: "waiting" }
+  | { kind: "running"; resumed: boolean }
+  | { kind: "checking" }
+  | { kind: "paused" }
+  | { kind: "retrying"; seconds: number; problem: string }
+  | { kind: "exists"; name: string }
+  | { kind: "done"; check: "same" | "size" | "changed" }
+  | { kind: "skipped" }
+  | { kind: "failed"; problem: string };
+
+export type FilesEvent =
+  | { kind: "transfer"; transfer: Transfer }
+  | { kind: "transferGone"; id: number }
+  | { kind: "notice"; text: string }
+  | Question;
+
 // All of these reject with a sentence that can be shown as it is.
 
 export function previewAddress(input: string): Promise<AddressPreview> {
@@ -142,4 +196,66 @@ export function answerShell(
   answer: Answer | null,
 ): Promise<void> {
   return invoke("answer_shell", { shell, question, answer });
+}
+
+export function openFiles(host: Host, receive: (event: FilesEvent) => void): Promise<number> {
+  return invoke("open_files", { host, events: new Channel(receive) });
+}
+
+/** Stops its transfers. The same transfer goes on from there another time. */
+export function closeFiles(files: number): Promise<void> {
+  return invoke("close_files", { files });
+}
+
+export function answerFiles(
+  files: number,
+  question: number,
+  answer: Answer | null,
+): Promise<void> {
+  return invoke("answer_files", { files, question, answer });
+}
+
+/** An empty path is the home folder. */
+export function listRemote(files: number, path: string): Promise<Folder> {
+  return invoke("list_remote", { files, path });
+}
+
+export function createRemoteFolder(files: number, folder: string, name: string): Promise<void> {
+  return invoke("create_remote_folder", { files, folder, name });
+}
+
+export function listLocal(path: string): Promise<Folder> {
+  return invoke("list_local", { path });
+}
+
+export function createLocalFolder(folder: string, name: string): Promise<void> {
+  return invoke("create_local_folder", { folder, name });
+}
+
+export function addTransfers(files: number, orders: Order[]): Promise<void> {
+  return invoke("add_transfers", { files, orders });
+}
+
+export function pauseTransfers(files: number, paused: boolean): Promise<void> {
+  return invoke("pause_transfers", { files, paused });
+}
+
+export function answerTransfer(
+  files: number,
+  transfer: number,
+  conflict: "replace" | "skip",
+): Promise<void> {
+  return invoke("answer_transfer", { files, transfer, conflict });
+}
+
+export function retryTransfer(files: number, transfer: number): Promise<void> {
+  return invoke("retry_transfer", { files, transfer });
+}
+
+export function cancelTransfer(files: number, transfer: number): Promise<void> {
+  return invoke("cancel_transfer", { files, transfer });
+}
+
+export function clearTransfers(files: number): Promise<void> {
+  return invoke("clear_transfers", { files });
 }

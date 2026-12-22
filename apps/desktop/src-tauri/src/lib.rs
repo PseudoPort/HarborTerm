@@ -1,3 +1,4 @@
+mod files;
 mod pane;
 mod shells;
 
@@ -94,6 +95,19 @@ pub fn run() {
             shells::reconnect_shell,
             shells::shell_was_shown,
             shells::answer_shell,
+            files::open_files,
+            files::close_files,
+            files::list_remote,
+            files::create_remote_folder,
+            files::list_local,
+            files::create_local_folder,
+            files::add_transfers,
+            files::pause_transfers,
+            files::answer_transfer,
+            files::retry_transfer,
+            files::cancel_transfer,
+            files::clear_transfers,
+            files::answer_files,
         ])
         .run(tauri::generate_context!())
         .expect("HarborTerm could not start");

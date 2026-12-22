@@ -12,6 +12,15 @@
     up: "M6 15l6-6 6 6",
     down: "M6 9l6 6 6-6",
     splitRight: "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM12 4v16",
+    file: "M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM14 3v5h5",
+    computer: "M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM12 16v4M8 20h8",
+    again: "M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 4v4.5h-4.5",
+    newFolder: "M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM12 11v5M9.5 13.5h5",
+    parent: "M12 20V5M6 11l6-6 6 6",
+    toRight: "M4 12h15M13 6l6 6-6 6",
+    toLeft: "M20 12H5M11 6l-6 6 6 6",
+    pause: "M9 5v14M15 5v14",
+    play: "M7 5l11 7-11 7Z",
     splitDown: "M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM3 12h18",
   } as const;
 

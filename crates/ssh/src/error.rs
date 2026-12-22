@@ -23,6 +23,14 @@ pub enum Error {
     KnownHosts(io::Error),
     #[error("The host does not allow a terminal.")]
     NoShell,
+    #[error("{0} does not offer files over SFTP.")]
+    NoFiles(String),
+    #[error("{path}: {reason}")]
+    Path { path: String, reason: String },
+    #[error("The copy of {0} is not the same as the original. Start it again.")]
+    Different(String),
+    #[error("The connection got lost.")]
+    Lost,
     #[error("The SSH connection failed: {0}")]
     Ssh(#[from] russh::Error),
 }
@@ -32,7 +40,11 @@ impl Error {
     pub fn needs_person(&self) -> bool {
         !matches!(
             self,
-            Self::UnknownName(_) | Self::Timeout(_) | Self::Unreachable { .. } | Self::Ssh(_)
+            Self::UnknownName(_)
+                | Self::Timeout(_)
+                | Self::Unreachable { .. }
+                | Self::Lost
+                | Self::Ssh(_)
         )
     }
 }

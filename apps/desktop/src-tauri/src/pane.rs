@@ -1,9 +1,12 @@
-//! Carries one shell to the page and its questions to the person.
+//! Carries one shell or file browser to the page, and its questions to the
+//! person.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use harborterm_core::address::Hop;
-use harborterm_ssh::{BoxFuture, Form, HostKey, Prompt, Screen, Secret, SecretId, Status};
+use harborterm_ssh::{
+    Board, BoxFuture, Form, HostKey, Prompt, Screen, Secret, SecretId, Status, Transfer,
+};
 use harborterm_store::keychain;
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::spawn_blocking;
@@ -53,6 +56,12 @@ enum Event {
         form: Form,
         remembered: bool,
     },
+    Transfer {
+        transfer: Transfer,
+    },
+    TransferGone {
+        id: u32,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -93,6 +102,15 @@ impl Pane {
         };
         send(&self.events, &event(question));
         receiver.await.ok().flatten()
+    }
+
+    /// A file browser has no status of its own.
+    pub fn signed_in(&self, worked: bool) {
+        if worked {
+            self.keep_secrets();
+        } else {
+            lock(&self.remember).clear();
+        }
     }
 
     fn keep_secrets(&self) {
@@ -207,6 +225,17 @@ impl Screen for Pane {
             }
             let _ = self.events.send(InvokeResponseBody::Raw(data));
         })
+    }
+}
+
+impl Board for Pane {
+    fn show(&self, transfer: &Transfer) {
+        let transfer = transfer.clone();
+        send(&self.events, &Event::Transfer { transfer });
+    }
+
+    fn remove(&self, id: u32) {
+        send(&self.events, &Event::TransferGone { id });
     }
 }
 

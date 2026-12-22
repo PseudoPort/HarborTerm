@@ -28,8 +28,10 @@ russh = { version = "0.66.2", default-features = false, features = [
     "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
     "key-ecdsa", "key-mldsa", "key-rsa", "key-encryption",
 ] }
+russh-sftp = "4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 smoltcp = { version = "0.14", default-features = false, features = [
     "std", "async", "medium-ip", "proto-ipv4", "proto-ipv6",
     "socket-tcp", "socket-tcp-cubic", "socket-dns",
