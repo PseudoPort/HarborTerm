@@ -4,7 +4,12 @@ import * as api from "./api";
 export const textSizes = { smallest: 8, normal: 13, biggest: 32 };
 
 class Settings {
-  now = $state.raw<api.Settings>({ theme: "system", textSize: textSizes.normal, keptLines: 10_000 });
+  now = $state.raw<api.Settings>({
+    theme: "system",
+    textSize: textSizes.normal,
+    keptLines: 10_000,
+    lookForUpdates: true,
+  });
   problem = $state("");
   private calls = 0;
 

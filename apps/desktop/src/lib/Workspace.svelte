@@ -13,6 +13,7 @@
   import { actionOf, hint, type Action } from "./shortcuts";
   import { Tab, type Pane } from "./tabs.svelte";
   import TabView from "./TabView.svelte";
+  import { updates } from "./updates.svelte";
   import VpnForm from "./VpnForm.svelte";
   import VpnList from "./VpnList.svelte";
   import VpnPanel from "./VpnPanel.svelte";
@@ -117,7 +118,7 @@
   onMount(() => {
     void loadHosts();
     void vpns.start();
-    void settings.load();
+    void settings.load().then(() => updates.start());
   });
 
   function usedVpn(tab: AnyTab): number | null {
@@ -490,6 +491,9 @@
       >
         <Icon name={icon} />
         {label}
+        {#if id === "settings" && updates.now.kind === "found"}
+          <span class="flag news" role="img" aria-label="A new version is ready"></span>
+        {/if}
       </button>
     {/each}
   </nav>
@@ -815,6 +819,15 @@
     font-size: 11px;
   }
 
+  .flag.news {
+    position: absolute;
+    top: 6px;
+    right: 14px;
+    width: 10px;
+    height: 10px;
+    background: var(--accent);
+  }
+
   nav {
     display: flex;
     flex-direction: column;
@@ -826,6 +839,7 @@
   }
 
   nav button {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;

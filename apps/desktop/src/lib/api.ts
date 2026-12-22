@@ -428,6 +428,8 @@ export interface Settings {
   textSize: number;
   /** Lines that a terminal keeps above its screen. */
   keptLines: number;
+  /** Look for a newer HarborTerm at every start. */
+  lookForUpdates: boolean;
 }
 
 export function loadSettings(): Promise<Settings> {
@@ -442,6 +444,8 @@ export function saveSettings(settings: Settings): Promise<Settings> {
 export interface About {
   version: string;
   website: string;
+  /** Apps that somebody has built on their own get no updates. */
+  canUpdate: boolean;
 }
 
 export function about(): Promise<About> {
@@ -451,4 +455,19 @@ export function about(): Promise<About> {
 /** Opens it in the browser of the person. */
 export function openWebsite(): Promise<void> {
   return invoke("open_website");
+}
+
+export interface NewVersion {
+  version: string;
+  notes: string;
+}
+
+export function lookForUpdate(): Promise<NewVersion | null> {
+  return invoke("look_for_update");
+}
+
+/** Starts the app again. `receive` gets numbers from 0 to 1 until then. */
+export function installUpdate(receive: (done: number) => void): Promise<void> {
+  const progress = new Channel<number>(receive);
+  return invoke("install_update", { progress });
 }

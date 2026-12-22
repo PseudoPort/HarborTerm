@@ -47,6 +47,8 @@ smoltcp = { version = "0.14", default-features = false, features = [
 ] }
 tauri = "2.13"
 tauri-build = "2.8"
+# The TLS of the system, because the other choice needs more build tools
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"

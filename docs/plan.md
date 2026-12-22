@@ -147,6 +147,39 @@ Then add a VPN with the gateway `https://127.0.0.1:4443`, and open `tester@db1.c
 - The app's own sign-in window stays empty when the computer does not trust the certificate of the sign-in page. It also forgets everything when it closes, so nothing about you stays on the disk.
 - A whole-computer mode with a real adapter can come later, for machines where you have administrator rights.
 
+## The desktop app
+
+Settings, packages for both systems and updates are written since M5. These checks ran on a Mac with an Apple chip.
+
+| Check | Result |
+| --- | --- |
+| Light, dark and the look of the computer, text size, lines to keep | Change at once, and are still there after a restart |
+| Mac app without Homebrew on the computer | Starts, signs in to our test gateway, and opens SSH through the VPN. It brings its own OpenConnect |
+| Update from one version to the next, with a VPN and a terminal open | The app logs out of the gateway, replaces itself and starts again with the same settings |
+| Update with a changed package, or an old package that claims to be newer | Refused |
+| Windows installer, and an update on Windows | Not tested yet. GitHub Actions installs, starts and removes the app after the next push |
+
+- **Windows:** the installer puts the app into your own user folder, so Windows asks for no administrator. It is made on GitHub Actions.
+- **Mac:** the app runs on Apple chips. It needs at least the macOS of the computer that packaged it, because the libraries come from Homebrew. GitHub Actions uses macOS 15 for that reason.
+- **First start:** the packages have no paid certificate from Apple or Microsoft. A Mac opens a downloaded app only after you [allow it in the system settings](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), and Windows [may show a warning](https://v2.tauri.app/distribute/sign/windows/).
+- **Updates:** the app asks GitHub for a new version when it starts, unless you turn that off. It installs one only after you press the button. Every package needs a signature from the key of this project.
+
+`npm run package:macos` in `apps/desktop` packages the Mac app. `npm run package:windows` makes the Windows installer, after `native\openconnect\build-windows.ps1`. Do not publish packages from your own computer, because they contain the names of your folders.
+
+### Making a release
+
+The first release needs a key. It stays with the owner of the repository, and a lost key means that installed apps can never update again.
+
+1. Run `npm run tauri signer generate -- -w ~/.tauri/harborterm.key` in `apps/desktop`, and choose a password. Keep a copy of both in a safe place.
+2. Save the content of `harborterm.key` on GitHub as the Actions secret `TAURI_SIGNING_PRIVATE_KEY`, and the password as `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+3. Put the content of `harborterm.key.pub` into `pubkey` in `apps/desktop/src-tauri/tauri.conf.json`. This one is public.
+
+Then, for every release:
+
+1. Run `npm version 0.1.0 --no-git-tag-version` in `apps/desktop` with the new version, and commit the change.
+2. Push a tag with the same version, such as `v0.1.0`. GitHub Actions tests and packages the app, and writes a draft of the release.
+3. Try the packages from the draft, and publish it. From then on, installed apps find the new version.
+
 ## Architecture
 
 Every SSH and SFTP connection is opened by one part, the dialer. It goes straight to the server by default, and takes a VPN only when the server is behind one. [How the route is picked](#how-the-route-is-picked) explains how it knows. With the VPN off, the whole VPN part of the drawing is idle and everything else works as usual.
@@ -362,7 +395,7 @@ rustup toolchain install
 
 This route avoids Microsoft's compiler. M0 proved it on Windows 11 as a standard user: the app builds, opens its window, and the screens talk to the Rust core. Rust [supports this route](https://doc.rust-lang.org/nightly/rustc/platform-support/windows-gnullvm.html), but Tauri tests mainly with Microsoft's compiler, so an update can still break it. If that happens, [cargo-xwin](https://github.com/rust-cross/cargo-xwin) can fetch Microsoft's libraries without an installer once you accept their license.
 
-Without Microsoft's compiler the app needs `WebView2Loader.dll` next to `harborterm-desktop.exe`. The build puts it there, and the installer has to include it.
+Without Microsoft's compiler the app needs `WebView2Loader.dll` next to `harborterm-desktop.exe`. The build puts it there, and somebody who packages the app this way has to add it to the installer. The installer from GitHub Actions does not need it.
 
 ### Setup on a Mac
 
@@ -390,6 +423,8 @@ crates/proxy/          SOCKS5 and port forwards
 native/openconnect/    build scripts and our patch
 tools/test-gateway/    a VPN gateway in WSL, and the test that uses it
 tools/test-app/        a test that uses the real window
+tools/test-package/    tests that install or start the finished packages
+tools/release/         tells installed apps about a new version
 docs/                  this plan, the wireframes and the system map
 .github/workflows/     CI
 ```
@@ -406,6 +441,7 @@ The gateway is the one risk that can change the plan, which is why M1 comes so e
 | An update breaks the compiler route without Microsoft's tools | No Windows builds without administrator rights | It works since M0, and versions are pinned. Fall back to cargo-xwin or GitHub Actions |
 | iOS pauses apps in the background | The system [may close a paused app's connections](https://developer.apple.com/library/archive/technotes/tn2277/_index.html) | Reconnect on return and reattach `tmux` |
 | Terminal typing on phones | xterm.js still has open bugs with Android keyboards | Our own key bar and text field, tested first in M6 |
+| The key for updates gets lost or stolen | Installed apps can never update again, or accept a stranger's version | Only the owner has it, with a password and a copy in a safe place |
 | Apple account | Free installs [expire after 7 days](https://developer.apple.com/support/compare-memberships/) | A paid Apple developer account before M7 |
 | The app holds keys and VPN sessions | A leak would be serious | Secrets stay in the OS keychain, a changed host key blocks the connection, the proxy listens on 127.0.0.1 only, and CI checks every dependency |
 

@@ -12,6 +12,8 @@ pub struct Settings {
     pub text_size: u8,
     /// Lines that a terminal keeps above its screen.
     pub kept_lines: u32,
+    /// Look for a newer HarborTerm at every start.
+    pub look_for_updates: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +32,7 @@ impl Default for Settings {
             theme: Theme::default(),
             text_size: 13,
             kept_lines: 10_000,
+            look_for_updates: true,
         }
     }
 }
@@ -79,6 +82,7 @@ mod tests {
                 theme,
                 text_size: 200,
                 kept_lines: 500,
+                look_for_updates: false,
             };
             let saved = store.save_settings(settings).unwrap();
             assert_eq!((saved.text_size, saved.kept_lines), (32, 500));

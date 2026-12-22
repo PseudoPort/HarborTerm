@@ -5,6 +5,7 @@ mod questions;
 mod settings;
 mod sharing;
 mod shells;
+mod updates;
 mod vpns;
 mod web;
 
@@ -20,6 +21,7 @@ use tauri::{Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
 
 use crate::dialer::Ways;
 use crate::shells::Shells;
+use crate::updates::Updates;
 use crate::vpns::Vpns;
 
 /// The name that Tauri gives to the window in `tauri.conf.json`.
@@ -29,6 +31,15 @@ struct App {
     store: Arc<Store>,
     shells: Shells,
     vpns: Arc<Vpns>,
+    updates: Updates,
+}
+
+impl App {
+    /// Says goodbye to every host and gateway.
+    async fn close(&self) {
+        self.shells.close_all();
+        self.vpns.close().await;
+    }
 }
 
 #[derive(Serialize)]
@@ -109,6 +120,7 @@ fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         store,
         shells: Shells::new(known_hosts, Arc::new(Ways(vpns.clone()))),
         vpns,
+        updates: Updates::default(),
     });
 
     // A window that turns dark after it has opened would flash.
@@ -122,6 +134,7 @@ fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(set_up)
         .on_page_load(|webview, page| {
             // A page that loads again has forgotten its terminals.
@@ -139,6 +152,8 @@ pub fn run() {
             settings::save_settings,
             settings::about,
             settings::open_website,
+            updates::look_for_update,
+            updates::install_update,
             shells::open_shell,
             shells::close_shell,
             shells::write_shell,
@@ -178,9 +193,7 @@ pub fn run() {
             }
             // The window is already gone, so nobody notices the wait.
             RunEvent::Exit => {
-                let app = app.state::<App>();
-                app.shells.close_all();
-                tauri::async_runtime::block_on(app.vpns.close());
+                tauri::async_runtime::block_on(app.state::<App>().close());
             }
             _ => {}
         });

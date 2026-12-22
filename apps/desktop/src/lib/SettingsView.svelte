@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { about, openWebsite, type About, type Theme } from "./api";
+  import { openWebsite, type Theme } from "./api";
   import { settings, textSizes } from "./settings.svelte";
   import { isMac } from "./shortcuts";
+  import Switch from "./Switch.svelte";
+  import { updates } from "./updates.svelte";
 
   const id = $props.id();
 
@@ -12,21 +13,14 @@
     { value: "dark", label: "Dark" },
   ];
 
-  let app = $state.raw<About | null>(null);
+  let app = $derived(updates.app);
+  let now = $derived(updates.now);
   let problem = $state("");
 
   /** Also the number that an older version has saved. */
   let lines = $derived(
     [...new Set([1_000, 10_000, 50_000, 100_000, settings.now.keptLines])].sort((a, b) => a - b),
   );
-
-  onMount(async () => {
-    try {
-      app = await about();
-    } catch (error) {
-      problem = String(error);
-    }
-  });
 
   async function showWebsite() {
     try {
@@ -108,6 +102,52 @@
     </div>
   </section>
 
+  {#if app}
+    <section aria-labelledby="{id}-updates">
+      <h2 id="{id}-updates">Updates</h2>
+      {#if app.canUpdate}
+        <div role="status">
+          {#if now.kind === "found"}
+            <p class="strong">HarborTerm {now.version} is ready.</p>
+            {#if now.notes}<p class="notes">{now.notes}</p>{/if}
+            <p>HarborTerm closes for it and opens again. Terminals and transfers end.</p>
+          {:else if now.kind === "installing"}
+            <p id="{id}-progress">Installing HarborTerm {now.version}</p>
+            <progress aria-labelledby="{id}-progress" value={now.done}></progress>
+          {:else if now.kind === "newest"}
+            <p>You have the newest version.</p>
+          {/if}
+        </div>
+        {#if updates.problem}<p class="bad" role="alert">{updates.problem}</p>{/if}
+        {#if now.kind === "found"}
+          <button type="button" class="button main" onclick={() => updates.install()}>
+            Install and restart
+          </button>
+        {/if}
+        {#if now.kind !== "installing" && (now.kind !== "found" || updates.problem)}
+          <button
+            type="button"
+            class="button"
+            disabled={now.kind === "looking"}
+            onclick={() => updates.look()}
+          >
+            {now.kind === "looking" ? "Looking" : "Look for a new version"}
+          </button>
+        {/if}
+        <div class="switch">
+          <Switch
+            label="Look for a new version at every start"
+            hint="HarborTerm asks GitHub for it, and never installs it without you"
+            on={settings.now.lookForUpdates}
+            onchange={(lookForUpdates) => settings.change({ lookForUpdates })}
+          />
+        </div>
+      {:else}
+        <p>This HarborTerm was built from the source, so it does not update itself.</p>
+      {/if}
+    </section>
+  {/if}
+
   <section aria-labelledby="{id}-about">
     <h2 id="{id}-about">About HarborTerm</h2>
     {#if app}
@@ -151,6 +191,32 @@
 
   .bad {
     color: var(--danger);
+  }
+
+  .strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .notes {
+    max-height: 160px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+
+  .button + .button {
+    margin-left: 4px;
+  }
+
+  progress {
+    width: 100%;
+    margin-top: 8px;
+    accent-color: var(--accent);
+  }
+
+  .switch {
+    margin: 14px 0 -10px;
   }
 
   section {

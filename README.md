@@ -2,7 +2,7 @@
 
 HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which comes on only when a host needs it.
 
-> **Status: early development.** There is nothing to download yet. SSH works in tabs and splits, SFTP in two panes, and the VPN comes on when a host needs it, all when you run the app from the source. The VPN has only met [our own test gateways](docs/plan.md#the-vpn-in-the-app) so far. The [build plan](docs/plan.md) shows what comes next.
+> **Status: early development.** There is nothing to download yet. SSH works in tabs and splits, SFTP in two panes, and the VPN comes on when a host needs it, all when you run the app from the source. Packages for Windows and the Mac are [written but not released](docs/plan.md#the-desktop-app). The VPN has only met [our own test gateways](docs/plan.md#the-vpn-in-the-app) so far. The [build plan](docs/plan.md) shows what comes next.
 
 ![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](docs/images/system-map.png)
 
@@ -51,6 +51,8 @@ npm run tauri dev
 | Go to another pane | Ctrl+Shift+arrow | Cmd+Option+arrow |
 | Copy, paste | Ctrl+Shift+C, Ctrl+Shift+V | Cmd+C, Cmd+V |
 | Find in the terminal | Ctrl+Shift+F | Cmd+F |
+| Larger, smaller, normal text | Ctrl with +, − or 0 | Cmd with +, − or 0 |
+| Settings | Ctrl+, | Cmd+, |
 
 Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal.
 

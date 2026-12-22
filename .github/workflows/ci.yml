@@ -4,6 +4,8 @@ on:
   push:
     # The branches of the milestones, such as m3-sftp, get tested as well.
     branches: [main, "m[0-9]*"]
+    # A version such as v0.1.0 becomes a draft of a release.
+    tags: ["v[0-9]*"]
   pull_request:
 
 permissions:
@@ -21,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # The Mac app needs at least the macOS that it was built on.
+        os: [windows-latest, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,17 +84,21 @@ jobs:
           HARBORTERM_NEEDS_OPENCONNECT: 1
         run: cargo test --workspace --locked
 
-      - name: Package the Windows app
-        if: runner.os == 'Windows'
+      # Only a release gets signed, because only its packages may update an app.
+      - name: Turn on the packages for updates
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: echo "RELEASE=-- --config src-tauri/package.release.json" >> "$GITHUB_ENV"
+      - name: Package the app
         working-directory: apps/desktop
-        run: npm run package:windows
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/') && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/') && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: npm run package:${{ runner.os == 'Windows' && 'windows' || 'macos' }} $RELEASE
       - name: Install, start and remove the Windows app
         if: runner.os == 'Windows'
         run: tools\test-package\windows.ps1 (Get-Item target\release\bundle\nsis\*-setup.exe)
-      - name: Package the Mac app
-        if: runner.os == 'macOS'
-        working-directory: apps/desktop
-        run: npm run package:macos
       - name: Start the Mac app without Homebrew
         if: runner.os == 'macOS'
         run: tools/test-package/macos.sh target/release/bundle/macos/HarborTerm.app
@@ -101,9 +108,38 @@ jobs:
           name: HarborTerm for ${{ runner.os }}
           path: |
             target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
             target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.app.tar.gz.sig
           retention-days: 7
           if-no-files-found: error
+
+  release:
+    name: Draft of a release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [app, secrets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+      - name: Collect the files
+        run: |
+          mkdir release
+          find packages -type f -exec mv {} release/ \;
+          node tools/release/latest.mjs release "$GITHUB_REF_NAME"
+      # Nobody gets it before a person has looked at it and published it.
+      - name: Write the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes
 
   secrets:
     name: No secrets in the repository

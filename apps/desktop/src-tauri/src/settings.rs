@@ -5,6 +5,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::App;
+use crate::updates;
 use crate::web::{Web, web_address};
 
 /// The page and every window follow it by themselves.
@@ -35,9 +36,11 @@ pub fn save_settings(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct About {
     version: String,
     website: &'static str,
+    can_update: bool,
 }
 
 const WEBSITE: &str = env!("CARGO_PKG_REPOSITORY");
@@ -47,6 +50,7 @@ pub fn about(handle: AppHandle) -> About {
     About {
         version: handle.package_info().version.to_string(),
         website: WEBSITE,
+        can_update: updates::are_possible(&handle),
     }
 }
 
