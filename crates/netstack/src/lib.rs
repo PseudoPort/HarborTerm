@@ -294,6 +294,12 @@ impl Stack {
         self.shared.changed();
     }
 
+    /// How many streams are open or about to be.
+    pub fn open_streams(&self) -> usize {
+        let state = self.shared.lock();
+        state.send_queues().len() - state.leaving.len()
+    }
+
     /// True after the tunnel is gone. Every stream has ended by then.
     pub fn is_closed(&self) -> bool {
         self.shared.is_closed()

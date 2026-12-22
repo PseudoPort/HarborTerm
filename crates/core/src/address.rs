@@ -225,6 +225,14 @@ fn parse_port(text: &str) -> Result<u16, AddressError> {
     }
 }
 
+pub(crate) fn check_name(name: &str) -> Result<(), AddressError> {
+    match name {
+        "" => Err(AddressError::MissingHost),
+        name if is_host(name) => Ok(()),
+        name => Err(AddressError::BadHost(name.to_owned())),
+    }
+}
+
 fn is_host(host: &str) -> bool {
     if host.parse::<Ipv6Addr>().is_ok() {
         return true;

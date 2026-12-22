@@ -154,8 +154,7 @@ async fn after_connect(options: &Options, connection: &mut Connection) -> Result
 }
 
 async fn open_ssh(options: &Options, address: &HostAddress, vpn: &Connection) -> Result<()> {
-    let scope = vpn.network().scope("this VPN");
-    match pick_route(&address.host, &[scope]) {
+    match pick_route(&address.host, &[(1, vpn.network().scope())]) {
         Route::Vpn { reason, .. } => println!("\n{} is behind this VPN: {reason:?}", address.host),
         Route::Direct => println!(
             "\nThe gateway does not list {}. Trying it through the VPN anyway.",

@@ -4,4 +4,4 @@ pub mod address;
 pub mod route;
 
 pub use address::{AddressError, HostAddress};
-pub use route::{Route, RouteReason, VpnScope, pick_route};
+pub use route::{Route, RouteReason, VpnScope, Vpns, Way, pick_route};

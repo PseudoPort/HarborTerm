@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use harborterm_test_ssh_server::Cable;
 use harborterm_test_vpn_gateway::{HOST, HOST_NAMES, Rules, TestGateway, USER};
 use harborterm_vpn::{
-    Certificate, Connection, EndReason, Error, FieldKind, Form, Gateway, Library, Line, Prompt,
-    Protocol, Secret, connect,
+    Cause, Certificate, Connection, EndReason, Error, Event, FieldKind, Form, Gateway, Library,
+    Line, Options, Prompt, Protocol, Report, Secret, State, Vpn, connect,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -72,12 +72,15 @@ struct Attempt {
     seen: Arc<Mutex<Seen>>,
 }
 
-async fn attempt(
+fn sign_in(
     library: &Arc<Library>,
     gateway: &TestGateway,
     port: u16,
     answers: &[&str],
-) -> Attempt {
+) -> (
+    Arc<Mutex<Seen>>,
+    impl Future<Output = Result<Connection, Error>> + use<>,
+) {
     let seen = Arc::<Mutex<Seen>>::default();
     let prompt = Answers {
         answers: answers.iter().map(ToString::to_string).collect(),
@@ -88,13 +91,23 @@ async fn attempt(
         address: format!("https://127.0.0.1:{port}"),
         protocol: Protocol::AnyConnect,
     };
-    let result = timeout(
-        PATIENCE,
-        connect(library.clone(), &address, Box::new(prompt)),
-    )
-    .await
-    .expect("the sign-in got stuck");
-    Attempt { result, seen }
+    let library = library.clone();
+    let sign_in = async move { connect(library, &address, Box::new(prompt)).await };
+    (seen, sign_in)
+}
+
+async fn attempt(
+    library: &Arc<Library>,
+    gateway: &TestGateway,
+    port: u16,
+    answers: &[&str],
+) -> Attempt {
+    let (seen, sign_in) = sign_in(library, gateway, port, answers);
+    let result = timeout(PATIENCE, sign_in).await;
+    Attempt {
+        result: result.expect("the sign-in got stuck"),
+        seen,
+    }
 }
 
 /// Sends everything back, on this computer.
@@ -313,4 +326,145 @@ async fn disconnecting_works_while_the_connection_is_lost() {
     wait_for(&connection, Line::Down).await;
     let reason = timeout(PATIENCE, connection.disconnect()).await.unwrap();
     assert_eq!(reason, EndReason::Disconnected);
+}
+
+const OPTIONS: Options = Options {
+    reconnect: true,
+    stay_active: true,
+};
+const RIGHT: [&str; 2] = [USER, "correct"];
+
+async fn report(vpn: &Vpn, what: &str, wanted: impl Fn(&Report) -> bool) -> Report {
+    let mut report = vpn.report();
+    let found = timeout(PATIENCE, report.wait_for(wanted)).await;
+    match found {
+        Ok(report) => report.unwrap().clone(),
+        Err(_) => panic!("no {what}: {:?}", vpn.report().borrow()),
+    }
+}
+
+fn events(report: &Report) -> Vec<Event> {
+    report.log.iter().map(|entry| entry.event.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everybody_who_waits_shares_one_sign_in() {
+    let Some(library) = library() else { return };
+    let gateway = TestGateway::start(0, rules()).await.unwrap();
+    let vpn = Arc::new(Vpn::new(OPTIONS));
+    let join = |vpn: Arc<Vpn>| {
+        let sign_in = sign_in(&library, &gateway, gateway.port(), &RIGHT).1;
+        tokio::spawn(async move { vpn.connect(|| sign_in).await.map(drop) })
+    };
+    let waiting = [join(vpn.clone()), join(vpn.clone()), join(vpn.clone())];
+    for one in waiting {
+        one.await.unwrap().unwrap();
+    }
+    assert_eq!(gateway.sign_ins(), 1);
+    let on = report(&vpn, "session", |report| report.session.is_some()).await;
+    assert_eq!(on.state, State::Connected);
+    assert_eq!(on.session.unwrap().addresses, ["198.18.88.1"]);
+
+    // The old session works until the new one is there.
+    let old = vpn.stack().unwrap();
+    let again = sign_in(&library, &gateway, gateway.port(), &RIGHT).1;
+    let new = vpn.renew(|| again).await.unwrap();
+    assert_eq!(gateway.sign_ins(), 2);
+    assert!(!new.is_closed());
+    timeout(PATIENCE, async {
+        while !old.is_closed() || gateway.sessions() > 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the old session stays");
+
+    vpn.disconnect().await;
+    assert!(vpn.was_switched_off() && vpn.stack().is_none());
+    let off = vpn.report().borrow().clone();
+    assert_eq!((off.state, off.problem.as_deref()), (State::Off, None));
+    let expected = [Event::SignedIn, Event::SignedIn, Event::Disconnected];
+    assert_eq!(events(&off), expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_stops_when_nobody_waits_for_it() {
+    let vpn = Vpn::new(OPTIONS);
+    let endless = || std::future::pending::<Result<Connection, Error>>();
+    let wait = timeout(Duration::from_millis(100), vpn.connect(endless));
+    assert!(wait.await.is_err());
+    report(&vpn, "end", |report| report.state == State::Off).await;
+
+    // The person can also stop it.
+    let (result, ()) = tokio::join!(vpn.connect(endless), async {
+        report(&vpn, "sign-in", |report| report.state == State::SigningIn).await;
+        vpn.disconnect().await;
+    });
+    assert!(matches!(*result.err().unwrap(), Error::Cancelled));
+    let off = report(&vpn, "end", |report| report.state == State::Off).await;
+    assert_eq!(off.problem, None);
+
+    let refused = || std::future::ready(Err(Error::SignIn("no".into())));
+    assert!(vpn.connect(refused).await.is_err());
+    let off = vpn.report().borrow().clone();
+    assert_eq!(off.problem.as_deref(), Some("the sign-in failed: no"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_heals_by_itself_and_an_ended_session_asks_again() {
+    let Some(library) = library() else { return };
+    let ports = HashMap::from([(22, echo().await)]);
+    let gateway = TestGateway::start(0, Rules { ports, ..rules() })
+        .await
+        .unwrap();
+    let cable = Cable::to(gateway.port()).await.unwrap();
+    let vpn = Vpn::new(OPTIONS);
+    let first = sign_in(&library, &gateway, cable.port(), &RIGHT).1;
+    let stack = vpn.connect(|| first).await.unwrap();
+    let mut stream = stack.connect((HOST, 22).into()).await.unwrap();
+    say(&mut stream, "before").await;
+
+    cable.pull();
+    report(&vpn, "drop", |report| report.state == State::Reconnecting).await;
+    assert!(vpn.stack().is_some(), "new streams have to wait as well");
+    cable.plug_in();
+    let healed = report(&vpn, "end of the drop", |report| {
+        report.state == State::Connected
+    })
+    .await;
+    let Some(Event::Back { cause, streams, .. }) = events(&healed).pop() else {
+        panic!("{healed:?}")
+    };
+    assert_eq!((cause, streams), (Cause::Unknown, 1));
+    say(&mut stream, "after").await;
+
+    gateway.end_sessions();
+    cable.pull();
+    cable.plug_in();
+    let ended = report(&vpn, "end", |report| report.state == State::NeedsSignIn).await;
+    assert_eq!(ended.session, None);
+    assert!(vpn.stack().is_none() && !vpn.was_switched_off());
+    let mut rest = Vec::new();
+    let end = timeout(PATIENCE, stream.read_to_end(&mut rest)).await;
+    end.expect("the stream waits forever").unwrap_err();
+
+    let second = sign_in(&library, &gateway, cable.port(), &RIGHT).1;
+    vpn.connect(|| second).await.unwrap();
+    assert_eq!(gateway.sign_ins(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drop_ends_it_when_the_person_wants_that() {
+    let Some(library) = library() else { return };
+    let gateway = TestGateway::start(0, rules()).await.unwrap();
+    let cable = Cable::to(gateway.port()).await.unwrap();
+    let vpn = Vpn::new(Options {
+        reconnect: false,
+        ..OPTIONS
+    });
+    let first = sign_in(&library, &gateway, cable.port(), &RIGHT).1;
+    vpn.connect(|| first).await.unwrap();
+    cable.pull();
+    let off = report(&vpn, "end", |report| report.state == State::Off).await;
+    assert_eq!(off.problem.as_deref(), Some("the connection got lost"));
 }

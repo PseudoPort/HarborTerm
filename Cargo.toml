@@ -19,7 +19,7 @@ harborterm-store = { path = "crates/store" }
 harborterm-test-ssh-server = { path = "crates/test-ssh-server" }
 harborterm-test-vpn-gateway = { path = "crates/test-vpn-gateway" }
 harborterm-vpn = { path = "crates/vpn" }
-ipnet = "2"
+ipnet = { version = "2", features = ["serde"] }
 keyring = "4.2"
 libloading = "0.9"
 rand = "0.10"

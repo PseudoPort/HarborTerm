@@ -12,10 +12,10 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use harborterm_core::route::parse_network;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
-use crate::network::parse_network;
 use crate::prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt};
 use crate::system::{self, CommandPipe, Dll, RawCommandPipe, RawTunnel};
 use crate::{EndReason, Error, Gateway, Line, Network};

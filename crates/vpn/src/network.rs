@@ -21,8 +21,9 @@ pub struct Network {
 }
 
 impl Network {
-    /// What the app needs to pick the route for a host.
-    pub fn scope(&self, vpn: impl Into<String>) -> VpnScope {
+    /// What the app needs to pick the route for a host. A gateway that wants all
+    /// of the traffic says nothing about where a host is, so that is left out.
+    pub fn scope(&self) -> VpnScope {
         let mut domains = self.names.clone();
         for domain in self.domain.iter().flat_map(|list| list.split([' ', ','])) {
             if !domain.is_empty() && !domains.iter().any(|known| known == domain) {
@@ -30,10 +31,20 @@ impl Network {
             }
         }
         VpnScope {
-            name: vpn.into(),
-            networks: self.networks.clone(),
+            networks: self
+                .networks
+                .iter()
+                .filter(|net| !is_all(net))
+                .copied()
+                .collect(),
+            excluded: self.excluded.clone(),
             domains,
         }
+    }
+
+    /// The gateway wants all of the traffic.
+    pub fn is_everything(&self) -> bool {
+        self.networks.iter().any(is_all)
     }
 
     /// A gateway that names no network wants all of the traffic.
@@ -53,18 +64,8 @@ impl Network {
     }
 }
 
-/// Gateways write a network as `10.0.0.0/8`, as `10.0.0.0/255.0.0.0` or as one
-/// address.
-pub(crate) fn parse_network(text: &str) -> Option<IpNet> {
-    let text = text.trim();
-    let network = match text.split_once('/') {
-        None => text.parse::<IpAddr>().ok()?.into(),
-        Some((address, mask)) => match mask.parse::<Ipv4Addr>() {
-            Ok(mask) => IpNet::with_netmask(address.parse().ok()?, mask.into()).ok()?,
-            Err(_) => text.parse::<IpNet>().ok()?,
-        },
-    };
-    Some(network.trunc())
+fn is_all(network: &IpNet) -> bool {
+    network.prefix_len() == 0
 }
 
 #[cfg(test)]
@@ -78,24 +79,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_every_way_to_write_a_network() {
-        for (text, expected) in [
-            ("192.0.2.0/255.255.255.0", Some(net("192.0.2.0/24"))),
-            ("192.0.2.0/24", Some(net("192.0.2.0/24"))),
-            ("192.0.2.77/255.255.255.0", Some(net("192.0.2.0/24"))),
-            ("192.0.2.10", Some(net("192.0.2.10/32"))),
-            ("0.0.0.0/0.0.0.0", Some(net("0.0.0.0/0"))),
-            ("2001:db8::/32", Some(net("2001:db8::/32"))),
-            // A mask with a hole in it means nothing.
-            ("192.0.2.0/255.0.255.0", None),
-            ("corp.example", None),
-            ("", None),
-        ] {
-            assert_eq!(parse_network(text), expected, "{text}");
-        }
-    }
-
-    #[test]
     fn a_gateway_that_names_no_network_gets_all_traffic() {
         let mut network = Network {
             addresses: vec!["192.0.2.1".parse().unwrap()],
@@ -103,6 +86,8 @@ mod tests {
         };
         network.fill_in_defaults();
         assert_eq!(network.networks, [net("0.0.0.0/0")]);
+        assert!(network.is_everything());
+        assert_eq!(network.scope().networks, []);
         assert_eq!(network.mtu, 1280);
     }
 
@@ -114,11 +99,8 @@ mod tests {
             domain: Some("corp.example".into()),
             ..Default::default()
         };
-        let vpns = [network.scope("Office")];
-        let route = |reason| Route::Vpn {
-            name: "Office".into(),
-            reason,
-        };
+        let vpns = [(1, network.scope())];
+        let route = |reason| Route::Vpn { id: 1, reason };
         assert_eq!(
             pick_route("192.0.2.10", &vpns),
             route(RouteReason::Network("192.0.2.0/24".into()))

@@ -9,6 +9,8 @@ mod connection;
 mod ffi;
 mod network;
 mod prompt;
+mod supervisor;
+mod surroundings;
 mod system;
 mod tunnel;
 
@@ -18,8 +20,11 @@ use serde::{Deserialize, Serialize};
 
 pub use connection::{Connection, connect};
 pub use ffi::Library;
+pub use harborterm_netstack::Stack;
 pub use network::Network;
 pub use prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret};
+pub use supervisor::{Cause, Entry, Event, Options, Report, SessionReport, State, Vpn};
+pub use surroundings::Surroundings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gateway {
