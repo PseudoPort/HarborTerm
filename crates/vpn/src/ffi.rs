@@ -16,7 +16,9 @@ use harborterm_core::route::parse_network;
 use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
-use crate::prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt};
+use crate::prompt::{
+    Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret, WebPage, WindowClosed,
+};
 use crate::system::{self, CommandPipe, Dll, RawCommandPipe, RawTunnel};
 use crate::{EndReason, Error, Gateway, Line, Network};
 
@@ -36,7 +38,11 @@ const SIGN_OF_LIFE: c_int = 20;
 const FIELD_TEXT: c_int = 1;
 const FIELD_PASSWORD: c_int = 2;
 const FIELD_SELECT: c_int = 3;
+/// The library fills it in after a sign-in on a web page.
+const FIELD_WEB_TOKEN: c_int = 6;
 const FIELD_IGNORE: c_uint = 1;
+/// How soon a sign-in on a web page hears that it has to stop.
+const WINDOW_TURN: Duration = Duration::from_millis(200);
 
 const FORM_ERROR: c_int = -1;
 const FORM_OK: c_int = 0;
@@ -51,6 +57,11 @@ const COMMAND_PAUSE: &[u8] = b"p";
 const EPERM: c_int = 1;
 const EINTR: c_int = 4;
 const EPIPE: c_int = 32;
+const EAGAIN: c_int = if cfg!(target_vendor = "apple") {
+    35
+} else {
+    11
+};
 
 #[repr(C)]
 struct Info {
@@ -118,12 +129,21 @@ struct RawNetwork {
     gateway: *mut c_char,
 }
 
+/// Names and values take turns, and a null comes last.
+#[repr(C)]
+struct RawWebPage {
+    address: *const c_char,
+    cookies: *const *const c_char,
+    headers: *const *const c_char,
+}
+
 type OnCertificate = unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int;
 type OnNewConfig = unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_int;
 type OnForm = unsafe extern "C" fn(*mut c_void, *mut RawForm) -> c_int;
 type OnLog = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, ...);
 type OnTunnel = unsafe extern "C" fn(*mut c_void);
 type OnSocket = unsafe extern "C" fn(*mut c_void, c_int);
+type OnWebPage = unsafe extern "C" fn(*mut Info, *const c_char, *mut c_void) -> c_int;
 
 macro_rules! functions {
     ($($name:ident: fn($($argument:ty),*) $(-> $result:ty)?;)*) => {
@@ -154,6 +174,9 @@ functions! {
     set_reconnected_handler: fn(*mut Info, OnTunnel);
     set_protect_socket_handler: fn(*mut Info, OnSocket);
     set_protocol: fn(*mut Info, *const c_char) -> c_int;
+    set_external_browser_callback: fn(*mut Info, OnWebPage);
+    set_webview_callback: fn(*mut Info, OnWebPage);
+    webview_load_changed: fn(*mut Info, *const RawWebPage) -> c_int;
     set_dpd: fn(*mut Info, c_int);
     setup_cmd_pipe: fn(*mut Info) -> RawCommandPipe;
     parse_url: fn(*mut Info, *const c_char) -> c_int;
@@ -252,6 +275,13 @@ impl Remote {
         *state = RemoteState::Stopped;
     }
 
+    /// Makes the library give up what it waits for now.
+    fn interrupt(&self) {
+        if let RemoteState::SigningIn(pipe) = &*self.lock() {
+            let _ = (&**pipe).write_all(COMMAND_CANCEL);
+        }
+    }
+
     /// Connects again at once, with the same session. Only useful when the old
     /// connection is lost, or when that is likely.
     pub(crate) fn reconnect(&self) {
@@ -315,6 +345,12 @@ struct Context {
     line: watch::Sender<Line>,
     remote: Arc<Remote>,
     group: Option<CString>,
+    /// What the last form came to.
+    form: c_int,
+    /// A web page has been part of this sign-in.
+    had_web_page: bool,
+    /// Why the sign-in had to end, when we know it better than the library.
+    failure: Option<String>,
     /// The newest error messages, because the library's results are only numbers.
     errors: Vec<String>,
 }
@@ -346,6 +382,9 @@ impl Session {
             line: listeners.line,
             remote: remote.clone(),
             group: None,
+            form: FORM_OK,
+            had_web_page: false,
+            failure: None,
             errors: Vec::new(),
         }));
         let functions = &library.functions;
@@ -381,6 +420,8 @@ impl Session {
             (functions.set_setup_tun_handler)(info, on_tunnel);
             (functions.set_reconnected_handler)(info, on_reconnected);
             (functions.set_protect_socket_handler)(info, on_socket);
+            (functions.set_external_browser_callback)(info, on_browser);
+            (functions.set_webview_callback)(info, on_window);
             (functions.set_dpd)(info, SIGN_OF_LIFE);
             system::command_pipe((functions.setup_cmd_pipe)(info))
         };
@@ -408,7 +449,15 @@ impl Session {
         match unsafe { (functions.obtain_cookie)(self.info) } {
             0 => Ok(()),
             result if result > 0 || self.remote.was_stopped() => Err(Error::Cancelled),
-            _ => Err(Error::SignIn(self.reason())),
+            _ => {
+                // SAFETY: no callback runs now.
+                let context = unsafe { &mut *self.context };
+                Err(match context.failure.take() {
+                    Some(failure) => Error::SignIn(failure),
+                    None if context.form == FORM_CANCELLED => Error::Cancelled,
+                    None => Error::SignIn(self.reason()),
+                })
+            }
         }
     }
 
@@ -451,12 +500,7 @@ impl Session {
 
     fn reason(&self) -> String {
         // SAFETY: no callback runs now, so nobody else uses the context.
-        let errors = unsafe { &(*self.context).errors };
-        if errors.is_empty() {
-            "it gave no reason".into()
-        } else {
-            errors.join("; ")
-        }
+        unsafe { (*self.context).reason() }
     }
 }
 
@@ -535,10 +579,116 @@ unsafe extern "C" fn on_form(context: *mut c_void, form: *mut RawForm) -> c_int 
     // below into the library does not call us back.
     let (context, form) = unsafe { (&mut *context.cast::<Context>(), &mut *form) };
     // SAFETY: as above.
-    unsafe { context.fill_in(form) }
+    context.form = unsafe { context.fill_in(form) };
+    context.form
+}
+
+/// The library now waits for the browser. It also does that when the form
+/// before was not to be sent, and then only an interrupt gets it out of there.
+unsafe extern "C" fn on_browser(
+    _: *mut Info,
+    address: *const c_char,
+    context: *mut c_void,
+) -> c_int {
+    // SAFETY: our own pointer and a text that is valid during the callback.
+    let (context, address) = unsafe { (&mut *context.cast::<Context>(), text(address)) };
+    match address {
+        Some(address) if context.form == FORM_OK => {
+            context.prompt.open_browser(&address);
+            return FORM_OK;
+        }
+        Some(_) if context.form == FORM_NEW_GROUP => {
+            context.failure = Some(
+                "its first group signs in with the browser, and that leaves no way to another \
+                 group. Ask your IT team for the address of your own group"
+                    .into(),
+            );
+        }
+        Some(_) => {}
+        None => context.failure = Some("the gateway named no web page".into()),
+    }
+    context.remote.interrupt();
+    FORM_OK
+}
+
+unsafe extern "C" fn on_window(
+    info: *mut Info,
+    address: *const c_char,
+    context: *mut c_void,
+) -> c_int {
+    // SAFETY: our own pointer and a text that is valid during the callback. The
+    // library does not call us back from here.
+    let (context, address) = unsafe { (&mut *context.cast::<Context>(), text(address)) };
+    if context.form != FORM_OK {
+        return context.form;
+    }
+    let window = address.and_then(|address| context.prompt.open_window(&address));
+    let Some(mut window) = window else {
+        context.failure = Some("the web page of the gateway could not open".into());
+        return FORM_ERROR;
+    };
+    while !context.remote.was_stopped() {
+        let page = match window.next_page(WINDOW_TURN) {
+            Ok(Some(page)) => page,
+            Ok(None) => continue,
+            Err(WindowClosed) => return FORM_CANCELLED,
+        };
+        // SAFETY: `info` is valid during the callback.
+        match unsafe { show(&context.library, info, &page) } {
+            0 => return FORM_OK,
+            result if result == -EAGAIN => {}
+            _ => {
+                context.failure = Some("the web page of the gateway reported an error".into());
+                return FORM_ERROR;
+            }
+        }
+    }
+    FORM_CANCELLED
+}
+
+/// Lets the library look for the result of the sign-in on a page.
+///
+/// # Safety
+/// `info` is valid.
+unsafe fn show(library: &Library, info: *mut Info, page: &WebPage) -> c_int {
+    let c_text = |text: &str| {
+        let mut bytes = Zeroizing::new(text.as_bytes().to_vec());
+        bytes.retain(|byte| *byte != 0);
+        bytes.push(0);
+        bytes
+    };
+    let texts = |pairs: &[(String, Secret)]| -> Vec<Zeroizing<Vec<u8>>> {
+        let pairs = pairs.iter();
+        pairs
+            .flat_map(|(name, value)| [c_text(name), c_text(value)])
+            .collect()
+    };
+    let pointers = |texts: &[Zeroizing<Vec<u8>>]| -> Vec<*const c_char> {
+        let texts = texts.iter().map(|text| text.as_ptr().cast());
+        texts.chain([ptr::null()]).collect()
+    };
+    let address = c_text(&page.address);
+    let (cookies, headers) = (texts(&page.cookies), texts(&page.headers));
+    let (cookies, headers) = (pointers(&cookies), pointers(&headers));
+    let raw = RawWebPage {
+        address: address.as_ptr().cast(),
+        cookies: cookies.as_ptr(),
+        headers: headers.as_ptr(),
+    };
+    // SAFETY: all texts end with a zero, both lists with a null, and all of
+    // them live until the call is over. The library makes its own copies.
+    unsafe { (library.functions.webview_load_changed)(info, &raw) }
 }
 
 impl Context {
+    fn reason(&self) -> String {
+        if self.errors.is_empty() {
+            "it gave no reason".into()
+        } else {
+            self.errors.join("; ")
+        }
+    }
+
     /// # Safety
     /// `raw` comes from the library, during its form callback.
     unsafe fn fill_in(&mut self, raw: &mut RawForm) -> c_int {
@@ -556,12 +706,17 @@ impl Context {
         // gateway then sends the form again.
         if !raw.group.is_null() {
             let field = raw.group.cast::<RawField>();
-            let is_new = self.group.is_none();
-            if is_new {
+            let mut is_new = false;
+            if self.group.is_none() {
                 // SAFETY: a select field from the library.
                 let Some(group) = (unsafe { self.ask_group(&form, raw.group) }) else {
                     return FORM_CANCELLED;
                 };
+                // SAFETY: as above.
+                let choices = unsafe { choices(raw.group) };
+                let selected = usize::try_from(raw.group_selection).unwrap_or_default();
+                let selected = choices.get(selected).map(|choice| choice.name.as_bytes());
+                is_new = selected != Some(group.as_bytes());
                 self.group = Some(group);
             }
             if let Some(group) = &self.group {
@@ -579,6 +734,7 @@ impl Context {
         }
 
         let mut fields = Vec::new();
+        let mut has_web_page = false;
         let mut next = raw.fields;
         // SAFETY: the library's own list.
         while let Some(field) = unsafe { next.as_ref() } {
@@ -587,6 +743,7 @@ impl Context {
             if field.flags & FIELD_IGNORE != 0 || pointer == raw.group.cast() {
                 continue;
             }
+            has_web_page |= field.kind == FIELD_WEB_TOKEN;
             // SAFETY: the kind says which struct it is.
             let Some(kind) = (unsafe { field_kind(pointer) }) else {
                 continue;
@@ -602,6 +759,17 @@ impl Context {
             fields.push(pointer);
         }
 
+        if has_web_page {
+            // The browser remembers who the person is. The same page again would
+            // only end in the same error, over and over.
+            if std::mem::replace(&mut self.had_web_page, true) {
+                self.failure = Some(form.error.unwrap_or_else(|| self.reason()));
+                return FORM_ERROR;
+            }
+            if form.fields.is_empty() {
+                return FORM_OK;
+            }
+        }
         let Some(answers) = self.prompt.fill_in(&form) else {
             return FORM_CANCELLED;
         };

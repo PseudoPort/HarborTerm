@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use harborterm_core::{HostAddress, Route, pick_route};
 use harborterm_vpn::{
     Certificate, Connection, FieldKind, Form, Gateway, Level, Library, Network, Prompt, Protocol,
-    Secret, connect,
+    Secret, SignInWindow, connect,
 };
 
 use crate::ssh;
@@ -270,6 +270,15 @@ impl Prompt for Answers {
         eprintln!("\nThis computer does not trust the certificate of {host}.");
         eprintln!("  Reason:      {problem}\n  Fingerprint: {fingerprint}");
         ask_yes("Go on?")
+    }
+
+    fn open_browser(&mut self, address: &str) {
+        println!("Open this page in a browser on this computer, and sign in:\n{address}");
+    }
+
+    fn open_window(&mut self, _: &str) -> Option<Box<dyn SignInWindow>> {
+        eprintln!("This gateway wants a sign-in in a window, and only the app has one.");
+        None
     }
 
     fn fill_in(&mut self, form: &Form) -> Option<Vec<Secret>> {

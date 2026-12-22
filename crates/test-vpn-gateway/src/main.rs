@@ -3,7 +3,8 @@
 //! Lets `tester` in with the password from HARBORTERM_VPN_PASSWORD, and then
 //! asks for the one-time code from HARBORTERM_VPN_CODE, if there is one.
 //! HARBORTERM_VPN_GROUPS is a list with commas, and HARBORTERM_VPN_MINUTES is
-//! the time limit of a session. The ports lead from the host behind the gateway
+//! the time limit of a session. With HARBORTERM_VPN_WEB=browser or =window, the
+//! person signs in on a web page instead. The ports lead from the host behind the gateway
 //! to this computer. The output is the fingerprint of the certificate and the
 //! port, which is a free one for port 0.
 //!
@@ -11,7 +12,7 @@
 
 use std::time::Duration;
 
-use harborterm_test_vpn_gateway::{Rules, TestGateway};
+use harborterm_test_vpn_gateway::{Rules, TestGateway, WebSignIn};
 use tokio::io::{AsyncBufReadExt, BufReader, stdin};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -32,6 +33,11 @@ async fn main() -> Result<(), Error> {
         code: std::env::var("HARBORTERM_VPN_CODE").ok(),
         groups: groups.split_terminator(',').map(Into::into).collect(),
         time_limit: minutes.map(|minutes: u64| Duration::from_secs(60 * minutes)),
+        web: match std::env::var("HARBORTERM_VPN_WEB").as_deref() {
+            Ok("browser") => Some(WebSignIn::Browser),
+            Ok("window") => Some(WebSignIn::Window),
+            _ => None,
+        },
         ports: ports.collect::<Result<_, Error>>()?,
         ..Rules::default()
     };

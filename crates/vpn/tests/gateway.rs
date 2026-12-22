@@ -6,10 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use harborterm_test_ssh_server::Cable;
-use harborterm_test_vpn_gateway::{HOST, HOST_NAMES, Rules, TestGateway, USER};
+use harborterm_test_vpn_gateway::{
+    HOST, HOST_NAMES, Rules, TestGateway, USER, WebSignIn, sign_in_like_a_browser,
+};
 use harborterm_vpn::{
     Cause, Certificate, Connection, EndReason, Error, Event, FieldKind, Form, Gateway, Library,
-    Line, Options, Prompt, Protocol, Report, Secret, State, Vpn, connect,
+    Line, Options, Prompt, Protocol, Report, Secret, SignInWindow, State, Vpn, WebPage,
+    WindowClosed, connect,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -35,6 +38,8 @@ fn library() -> Option<Arc<Library>> {
 struct Seen {
     forms: Vec<Form>,
     certificates: Vec<Certificate>,
+    /// The addresses of web pages.
+    pages: Vec<String>,
 }
 
 /// Gives the prepared answers, one after the other.
@@ -44,11 +49,47 @@ struct Answers {
     seen: Arc<Mutex<Seen>>,
 }
 
+/// The pages that somebody sees in a window during the sign-in.
+struct Window(VecDeque<WebPage>);
+
+impl SignInWindow for Window {
+    fn next_page(&mut self, _: Duration) -> Result<Option<WebPage>, WindowClosed> {
+        self.0.pop_front().map(Some).ok_or(WindowClosed)
+    }
+}
+
 impl Prompt for Answers {
     fn accept_certificate(&mut self, certificate: &Certificate) -> bool {
         let mut seen = self.seen.lock().unwrap();
         seen.certificates.push(certificate.clone());
         certificate.fingerprint == self.trusted
+    }
+
+    fn open_browser(&mut self, address: &str) {
+        self.seen.lock().unwrap().pages.push(address.to_owned());
+        let password = self.answers.pop_front().unwrap_or_default();
+        let address = address.to_owned();
+        std::thread::spawn(move || sign_in_like_a_browser(&address, &password).map(drop));
+    }
+
+    fn open_window(&mut self, address: &str) -> Option<Box<dyn SignInWindow>> {
+        self.seen.lock().unwrap().pages.push(address.to_owned());
+        let first = WebPage {
+            address: address.to_owned(),
+            ..WebPage::default()
+        };
+        let password = self.answers.pop_front().unwrap_or_default();
+        let last = sign_in_like_a_browser(address, &password).ok();
+        let last = last.map(|landing| WebPage {
+            address: landing.address,
+            cookies: landing
+                .cookie
+                .map(|(name, value)| (name, Secret::new(value)))
+                .into_iter()
+                .collect(),
+            ..WebPage::default()
+        });
+        Some(Box::new(Window([first].into_iter().chain(last).collect())))
     }
 
     fn fill_in(&mut self, form: &Form) -> Option<Vec<Secret>> {
@@ -227,6 +268,58 @@ async fn asks_for_the_group_and_then_for_the_code() {
         Some("Enter the code from your phone.")
     );
     assert_eq!(gateway.sign_ins(), 1);
+}
+
+/// One test for all of it, because the library can wait for only one browser at
+/// a time on a computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_in_with_the_browser() {
+    let Some(library) = library() else { return };
+    let rules = Rules {
+        web: Some(WebSignIn::Browser),
+        groups: vec!["Staff".into(), "Admins".into()],
+        ..rules()
+    };
+    let gateway = TestGateway::start(0, rules).await.unwrap();
+    let sign_in = |answers: &'static [&str]| attempt(&library, &gateway, gateway.port(), answers);
+
+    let attempt = sign_in(&["Staff", "correct"]).await;
+    assert_eq!(attempt.result.unwrap().network().addresses.len(), 1);
+    assert_eq!(gateway.sign_ins(), 1);
+    {
+        let seen = attempt.seen.lock().unwrap();
+        assert_eq!((seen.forms.len(), seen.pages.len()), (1, 1));
+    }
+
+    // Nobody waits for a browser after these.
+    let other_group = sign_in(&["Admins"]).await;
+    let Err(Error::SignIn(reason)) = &other_group.result else {
+        panic!("{:?}", other_group.result.err());
+    };
+    assert!(reason.contains("another group"), "{reason}");
+    assert!(other_group.seen.lock().unwrap().pages.is_empty());
+    let cancelled = sign_in(&[]).await;
+    assert!(matches!(cancelled.result, Err(Error::Cancelled)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_in_with_a_window_of_the_app() {
+    let Some(library) = library() else { return };
+    let rules = Rules {
+        web: Some(WebSignIn::Window),
+        groups: vec!["Staff".into(), "Admins".into()],
+        ..rules()
+    };
+    let gateway = TestGateway::start(0, rules).await.unwrap();
+    let sign_in = |answers: &'static [&str]| attempt(&library, &gateway, gateway.port(), answers);
+
+    let attempt = sign_in(&["Admins", "correct"]).await;
+    assert_eq!(attempt.result.unwrap().network().addresses.len(), 1);
+    assert_eq!(gateway.sign_ins(), 1);
+    assert_eq!(attempt.seen.lock().unwrap().pages.len(), 1);
+
+    let closed = sign_in(&["Admins", "wrong"]).await;
+    assert!(matches!(closed.result, Err(Error::Cancelled)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

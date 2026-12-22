@@ -25,6 +25,7 @@ keyring = "4.2"
 libloading = "0.9"
 rand = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+ring = "0.17"
 rpassword = "7"
 # ring instead of aws-lc-rs, which needs more build tools than Scoop gives us
 russh = { version = "0.66.2", default-features = false, features = [

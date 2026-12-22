@@ -1,20 +1,60 @@
 //! The questions before the tunnel. They are XML, and simple enough to read
 //! without a parser.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 
-use crate::{Rules, USER};
+use crate::web::TOKEN_COOKIE;
+use crate::{Rules, USER, WebSignIn};
 
-#[derive(Default)]
 pub(crate) struct SignIn {
     /// Who has given the right password and still owes the code.
     half_done: HashSet<String>,
+    /// The sign-ins that wait for the web page, with the public key of the
+    /// program behind each.
+    on_the_web: HashMap<String, String>,
+    /// What the web page has given out. Each one works once.
+    tokens: HashSet<String>,
+    web: SocketAddr,
 }
 
 impl SignIn {
+    pub(crate) fn new(web: SocketAddr) -> Self {
+        Self {
+            half_done: HashSet::new(),
+            on_the_web: HashMap::new(),
+            tokens: HashSet::new(),
+            web,
+        }
+    }
+
+    /// The right password was given on the web page. Returns the token for the
+    /// program, and its public key.
+    pub(crate) fn finish_web(&mut self, login: &str) -> Option<(String, String)> {
+        let key = self.on_the_web.remove(login)?;
+        let token = random_text();
+        self.tokens.insert(token.clone());
+        Some((token, key))
+    }
+
     /// Returns the next page and, when the sign-in is complete, the cookie of
     /// the new session.
-    pub(crate) fn answer(&mut self, rules: &Rules, body: &str) -> (String, Option<String>) {
+    pub(crate) fn answer(
+        &mut self,
+        rules: &Rules,
+        body: &str,
+        key: &str,
+    ) -> (String, Option<String>) {
+        if let Some(web) = rules.web {
+            let error = match text(body, "sso-token") {
+                Some(token) if self.tokens.remove(token) => return done(),
+                Some(_) => Some("Single sign-on failed."),
+                None => None,
+            };
+            let login = random_text();
+            self.on_the_web.insert(login.clone(), key.to_owned());
+            return (web_form(rules, body, web, self.web, &login, error), None);
+        }
         if !body.contains("type=\"auth-reply\"") {
             return (password_form(rules, body, None), None);
         }
@@ -58,23 +98,58 @@ fn page(kind: &str, content: &str) -> String {
     )
 }
 
-fn password_form(rules: &Rules, body: &str, error: Option<&str>) -> String {
-    let mut groups = String::new();
-    if !rules.groups.is_empty() {
-        let chosen = text(body, "group-select");
-        let options = rules.groups.iter().map(|group| {
-            let selected = if chosen == Some(group.as_str()) {
-                " selected=\"true\""
-            } else {
-                ""
-            };
-            format!("<option value=\"{group}\"{selected}>{group}</option>")
-        });
-        groups = format!(
-            "<select name=\"group_list\" label=\"GROUP:\">{}</select>",
-            options.collect::<String>()
-        );
+/// The list of groups, if there is more than one.
+fn group_list(rules: &Rules, body: &str) -> String {
+    if rules.groups.is_empty() {
+        return String::new();
     }
+    let chosen = text(body, "group-select");
+    let options = rules.groups.iter().map(|group| {
+        let selected = if chosen == Some(group.as_str()) {
+            " selected=\"true\""
+        } else {
+            ""
+        };
+        format!("<option value=\"{group}\"{selected}>{group}</option>")
+    });
+    format!(
+        "<select name=\"group_list\" label=\"GROUP:\">{}</select>",
+        options.collect::<String>()
+    )
+}
+
+fn web_form(
+    rules: &Rules,
+    body: &str,
+    mode: WebSignIn,
+    web: SocketAddr,
+    login: &str,
+    error: Option<&str>,
+) -> String {
+    let mode = match mode {
+        WebSignIn::Browser => "<sso-v2-browser-mode>external</sso-v2-browser-mode>",
+        WebSignIn::Window => "",
+    };
+    let error = error.map(|error| format!("<error id=\"13\">{error}</error>"));
+    page(
+        "auth-request",
+        &format!(
+            "<auth id=\"main\"><title>Login</title>\
+             <message>Please complete the authentication process in the login window.</message>{}\
+             <sso-v2-login>http://{web}/login?login={login}</sso-v2-login>\
+             <sso-v2-login-final>http://{web}/final</sso-v2-login-final>\
+             <sso-v2-token-cookie-name>{TOKEN_COOKIE}</sso-v2-token-cookie-name>\
+             <sso-v2-error-cookie-name>acSamlv2Error</sso-v2-error-cookie-name>{mode}\
+             <form method=\"post\" action=\"/\"><input type=\"sso\" name=\"sso-token\"/>\
+             {}</form></auth>",
+            error.unwrap_or_default(),
+            group_list(rules, body)
+        ),
+    )
+}
+
+fn password_form(rules: &Rules, body: &str, error: Option<&str>) -> String {
+    let groups = group_list(rules, body);
     let error = error.map(|error| format!("<error id=\"13\">{error}</error>"));
     page(
         "auth-request",

@@ -12,6 +12,7 @@
 
 mod sign_in;
 mod tunnel;
+mod web;
 
 use std::collections::HashMap;
 use std::io;
@@ -33,6 +34,7 @@ use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
 use crate::sign_in::SignIn;
 use crate::tunnel::Sessions;
+pub use crate::web::{Landing, sign_in_like_a_browser};
 
 pub const USER: &str = "tester";
 pub const HOST: Ipv4Addr = Ipv4Addr::new(198, 18, 77, 10);
@@ -54,6 +56,17 @@ pub struct Rules {
     pub ports: HashMap<u16, u16>,
     /// The gateway does not say what is behind it.
     pub silent: bool,
+    /// The person signs in on a web page instead.
+    pub web: Option<WebSignIn>,
+}
+
+/// Where a gateway wants its web page to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebSignIn {
+    /// In the person's own browser.
+    Browser,
+    /// In a window of the VPN program.
+    Window,
 }
 
 pub struct TestGateway {
@@ -104,16 +117,19 @@ impl TestGateway {
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let address = listener.local_addr()?;
+        let web = web::listen().await?;
+        let web_address = web.local_addr()?;
         let shared = Arc::new(Shared {
             rules,
-            sign_in: Mutex::default(),
+            sign_in: Mutex::new(SignIn::new(web_address)),
             sessions: Mutex::default(),
             sign_ins: AtomicUsize::new(0),
             tunnels: AtomicUsize::new(0),
         });
         let task = tokio::spawn({
             let shared = shared.clone();
-            async move {
+            let pages = web::serve(shared.clone(), web);
+            let gateway = async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (shared, acceptor) = (shared.clone(), acceptor.clone());
                     tokio::spawn(async move {
@@ -124,7 +140,8 @@ impl TestGateway {
                         }
                     });
                 }
-            }
+            };
+            async { tokio::join!(gateway, pages).0 }
         });
         Ok(Self {
             address,
@@ -230,7 +247,9 @@ async fn serve(
             return tunnel::run(shared, stream, cookie).await;
         }
         let answer = if request.line.starts_with("POST ") {
-            let (answer, cookie) = lock(&shared.sign_in).answer(&shared.rules, &request.body);
+            let key = request.headers.get("x-anyconnect-strap-dh-pubkey");
+            let key = key.map(String::as_str).unwrap_or_default();
+            let (answer, cookie) = lock(&shared.sign_in).answer(&shared.rules, &request.body, key);
             if let Some(cookie) = cookie {
                 shared.sign_ins.fetch_add(1, Ordering::SeqCst);
                 lock(&shared.sessions).add(cookie, &shared.rules)?;

@@ -13,6 +13,7 @@ base64.workspace = true
 harborterm-netstack = { workspace = true, features = ["test-server"] }
 rand.workspace = true
 rcgen.workspace = true
+ring.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-rustls.workspace = true

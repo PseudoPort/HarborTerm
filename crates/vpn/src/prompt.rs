@@ -1,5 +1,7 @@
 //! The questions that a sign-in can ask.
 
+use std::time::Duration;
+
 use zeroize::Zeroizing;
 
 /// Text that is wiped from memory after use.
@@ -17,12 +19,39 @@ pub trait Prompt: Send {
     /// A wrong password brings the same form again, with [`Form::error`] set.
     fn fill_in(&mut self, form: &Form) -> Option<Vec<Secret>>;
 
+    /// The person signs in on this web page, in their own browser. The browser
+    /// then tells the library, so there is nothing to wait for.
+    fn open_browser(&mut self, address: &str);
+
+    /// The person signs in on this web page, in a window of the app. Return
+    /// `None` when there can be no window.
+    fn open_window(&mut self, address: &str) -> Option<Box<dyn SignInWindow>>;
+
     /// OpenConnect leaves out messages with more detail than this.
     fn log_level(&self) -> Level {
         Level::Info
     }
 
     fn log(&mut self, _level: Level, _message: &str) {}
+}
+
+/// A window with the web page of a sign-in. Dropping it closes the window.
+pub trait SignInWindow {
+    /// Waits for the next page that has loaded, but not longer than this.
+    fn next_page(&mut self, patience: Duration) -> Result<Option<WebPage>, WindowClosed>;
+}
+
+/// The person has closed the window.
+#[derive(Debug)]
+pub struct WindowClosed;
+
+/// What a gateway leaves behind on its pages when the sign-in is over. The
+/// pairs are names and values.
+#[derive(Default)]
+pub struct WebPage {
+    pub address: String,
+    pub cookies: Vec<(String, Secret)>,
+    pub headers: Vec<(String, Secret)>,
 }
 
 #[derive(Debug, Clone)]

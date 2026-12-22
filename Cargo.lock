@@ -1954,6 +1954,7 @@ dependencies = [
  "harborterm-netstack",
  "rand",
  "rcgen",
+ "ring",
  "sha2",
  "tokio",
  "tokio-rustls",

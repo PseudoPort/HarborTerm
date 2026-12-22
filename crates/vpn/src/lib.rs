@@ -21,7 +21,10 @@ pub use ffi::Library;
 pub use harborterm_core::Protocol;
 pub use harborterm_netstack::{Stack, TcpStream};
 pub use network::Network;
-pub use prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret};
+pub use prompt::{
+    Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret, SignInWindow, WebPage,
+    WindowClosed,
+};
 pub use supervisor::{Cause, Entry, Event, Options, Report, SessionReport, State, Vpn};
 pub use surroundings::Surroundings;
 
