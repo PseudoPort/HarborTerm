@@ -6,7 +6,7 @@ HarborTerm is one app for SSH tabs, SFTP and, when you need it, the VPN. SSH and
 - **App:** Tauri 2 with a Rust core, so the same code moves to Android and iOS after the desktop version.
 - **Builds:** a Windows machine without administrator rights, a Mac, and GitHub Actions. This repository keeps them in step.
 - **License:** Apache 2.0.
-- **Biggest risk:** sign-in to a real VPN gateway is not tested yet. Milestone M1 settles that before the full screens are built.
+- **Biggest risk:** the VPN works against our own test gateway, but no company gateway has been tried yet. Milestone M1 settles that before the full screens are built.
 
 ![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](images/system-map.png)
 
@@ -34,7 +34,7 @@ HarborTerm is that program. SSH and SFTP tabs connect through the built-in stack
 
 ### Tested so far
 
-The tunnel path passed every check that is possible without a gateway. All checks ran on Windows 11 as a standard user.
+The whole way works against a test gateway: sign-in, the tunnel, name lookup, and SSH to a host that this computer cannot reach without the VPN. All checks ran on Windows 11 as a standard user.
 
 | Check | Result |
 | --- | --- |
@@ -42,9 +42,24 @@ The tunnel path passed every check that is possible without a gateway. All check
 | Pipe speed | About 6.8 Gbit/s |
 | Local listener on 127.0.0.1, needed for SOCKS5 and port forwards | Works |
 | OpenConnect's adapter call on a pipe | Refused by Windows, so OpenConnect needs a small patch |
-| Sign-in to a real gateway | Not tested yet, first job of M1 |
+| Sign-in to the test gateway, with a group and a password | Works |
+| Networks and names behind the gateway | Arrive, and the app picks the route from them |
+| SSH to an internal host, by name and by address | Works, and the host is out of reach without the VPN |
+| 20 MB over SSH through the VPN | About 2 seconds on one computer, with a debug build |
+| Wrong password, certificate, host key or name | Each one stops the connection |
+| Sign-in to a company gateway | Not tested yet, the last job of M1 |
 
-The patch is one place in [OpenConnect's Windows tunnel code](https://gitlab.com/openconnect/openconnect/-/blob/master/tun-win32.c): it makes a call that only a network adapter understands. We skip that call when the tunnel is a pipe.
+[Our patch](../native/openconnect/0001-windows-accept-a-pipe-as-the-tunnel.patch) changes two things in [OpenConnect's Windows tunnel code](https://gitlab.com/openconnect/openconnect/-/blob/master/tun-win32.c). It skips a call that only a network adapter understands, and it lets reading and writing wait separately.
+
+To run these checks again, build the library and the test tool, then start the test. It needs WSL with `ocserv` and `python3`.
+
+```powershell
+native\openconnect\build-windows.ps1
+cargo build -p harborterm-vpn-test --bins --examples
+tools\test-gateway\test.ps1
+```
+
+To try another gateway, run `cargo run -p harborterm-vpn-test -- vpn.example.com`. It asks for the password on the screen, and prints the networks and names behind that gateway. It cannot sign in through a browser yet.
 
 ### Limits of this mode
 
@@ -287,9 +302,11 @@ apps/desktop/          Tauri app and screens, later also Android and iOS
 crates/core/           sessions, profiles, routes, events
 crates/ssh/            SSH, SFTP, keys, known hosts
 crates/vpn/            OpenConnect bridge and VPN supervisor
+crates/vpn-test/       command-line check for a VPN gateway
 crates/netstack/       in-app TCP/IP and VPN DNS
 crates/proxy/          SOCKS5 and port forwards
 native/openconnect/    build scripts and our patch
+tools/test-gateway/    a VPN gateway in WSL, and the test that uses it
 docs/                  this plan, the wireframes and the system map
 .github/workflows/     CI
 ```

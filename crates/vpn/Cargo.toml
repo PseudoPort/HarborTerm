@@ -1,0 +1,24 @@
+[package]
+name = "harborterm-vpn"
+description = "Signs in to a VPN gateway through OpenConnect and gives the app its network."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+harborterm-core.workspace = true
+harborterm-netstack.workspace = true
+ipnet.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+libloading.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+
+[lints]
+workspace = true

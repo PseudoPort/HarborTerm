@@ -5,18 +5,37 @@ members = ["crates/*", "apps/desktop/src-tauri"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/PseudoPort/HarborTerm"
 publish = false
 
 [workspace.dependencies]
 harborterm-core = { path = "crates/core" }
+harborterm-netstack = { path = "crates/netstack" }
+harborterm-vpn = { path = "crates/vpn" }
 ipnet = "2"
+libloading = "0.9"
+rand = "0.10"
+rpassword = "7"
+# ring instead of aws-lc-rs, which needs more build tools than Scoop gives us
+russh = { version = "0.66.2", default-features = false, features = [
+    "ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "hash-sha1",
+    "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
+    "key-ecdsa", "key-mldsa", "key-rsa", "key-encryption",
+] }
 serde = { version = "1", features = ["derive"] }
+smoltcp = { version = "0.14", default-features = false, features = [
+    "std", "async", "medium-ip", "proto-ipv4", "proto-ipv6",
+    "socket-tcp", "socket-tcp-cubic", "socket-dns",
+    "dns-max-server-count-3", "dns-max-result-count-8",
+] }
 tauri = "2.13"
 tauri-build = "2.8"
 thiserror = "2"
+tokio = "1"
+windows-sys = "0.61"
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

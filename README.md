@@ -2,7 +2,7 @@
 
 HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which comes on only when a host needs it.
 
-> **Status: early development.** There is nothing to download yet. The app opens a window and reads an address, but it does not connect to anything so far. The [build plan](docs/plan.md) shows what comes next.
+> **Status: early development.** There is nothing to download yet. The app opens a window and reads an address, but it does not connect to anything so far. The VPN part works in [a command-line test](docs/plan.md#tested-so-far). The [build plan](docs/plan.md) shows what comes next.
 
 ![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](docs/images/system-map.png)
 
