@@ -12,6 +12,8 @@
   "app": {
     "windows": [
       {
+        "create": false,
+        "browserAcceleratorKeys": false,
         "title": "HarborTerm",
         "width": 1200,
         "height": 760,

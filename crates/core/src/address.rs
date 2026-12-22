@@ -3,6 +3,7 @@
 //! Three forms work: `user@host:port`, `ssh://user@host:port`, and a whole
 //! `ssh` command such as `ssh -p 2222 -J bastion deploy@web-01`.
 
+use std::fmt;
 use std::net::Ipv6Addr;
 
 use serde::Serialize;
@@ -119,12 +120,7 @@ fn parse_command(rest: &str) -> Result<HostAddress, AddressError> {
                         'p' => port = Some(parse_port(&value)?),
                         'l' => user = Some(value),
                         'i' => identity_file = Some(value),
-                        _ => {
-                            jump_hosts = value
-                                .split(',')
-                                .map(parse_hop)
-                                .collect::<Result<Vec<_>, _>>()?;
-                        }
+                        _ => jump_hosts = parse_jump_hosts(&value)?,
                     }
                     break;
                 }
@@ -141,6 +137,32 @@ fn parse_command(rest: &str) -> Result<HostAddress, AddressError> {
         identity_file,
         jump_hosts,
     })
+}
+
+/// Reads a list such as `jump@bastion,gate:2222`. Nothing gives an empty list.
+pub fn parse_jump_hosts(text: &str) -> Result<Vec<Hop>, AddressError> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    text.split(',').map(parse_hop).collect()
+}
+
+/// Writes `user@host:port`, in the form that we can also read.
+impl fmt::Display for Hop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(user) = &self.user {
+            write!(f, "{user}@")?;
+        }
+        if self.host.contains(':') {
+            write!(f, "[{}]", self.host)?;
+        } else {
+            f.write_str(&self.host)?;
+        }
+        if self.port != DEFAULT_SSH_PORT {
+            write!(f, ":{}", self.port)?;
+        }
+        Ok(())
+    }
 }
 
 /// Reads `user@host:port`, with or without `ssh://` in front.
@@ -312,6 +334,25 @@ mod tests {
 
         let c = ok(r#"ssh.exe -i "C:\My Keys\work" web-01"#);
         assert_eq!(c.identity_file.as_deref(), Some(r"C:\My Keys\work"));
+    }
+
+    #[test]
+    fn hops_can_be_written_and_read_again() {
+        for text in [
+            "web-01",
+            "deploy@web-01:2222",
+            "12345@root@192.0.2.10@gate.corp.example",
+            "root@[2001:db8::1]:2200",
+            "[2001:db8::1]",
+        ] {
+            assert_eq!(parse_hop(text).unwrap().to_string(), text);
+        }
+        assert_eq!(
+            parse_jump_hosts("jump@bastion, gate:2222").unwrap().len(),
+            2
+        );
+        assert_eq!(parse_jump_hosts(" "), Ok(Vec::new()));
+        assert_eq!(parse_jump_hosts("a,,b"), Err(AddressError::MissingHost));
     }
 
     #[test]

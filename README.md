@@ -2,7 +2,7 @@
 
 HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which comes on only when a host needs it.
 
-> **Status: early development.** There is nothing to download yet. The app opens a window and reads an address, but it does not connect to anything so far. The VPN part works in [a command-line test](docs/plan.md#tested-so-far). The [build plan](docs/plan.md) shows what comes next.
+> **Status: early development.** There is nothing to download yet. SSH works in tabs and splits when you run the app from the source. File transfer is not built yet, and the VPN works only in [a command-line test](docs/plan.md#tested-so-far). The [build plan](docs/plan.md) shows what comes next.
 
 ![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](docs/images/system-map.png)
 
@@ -38,7 +38,21 @@ npm install
 npm run tauri dev
 ```
 
-`cargo test` in this folder runs the tests.
+`cargo test` in this folder runs the tests. The plan says how to run [the one that uses the real window](docs/plan.md#ssh-tabs).
+
+## Keys
+
+| | Windows | Mac |
+| --- | --- | --- |
+| Find a host | Ctrl+Shift+K | Cmd+K |
+| New tab, close | Ctrl+Shift+T, Ctrl+Shift+W | Cmd+T, Cmd+W |
+| Next tab, previous tab | Ctrl+Tab, Ctrl+Shift+Tab | Ctrl+Tab, Ctrl+Shift+Tab |
+| Split right, split down | Ctrl+Shift+D, Ctrl+Shift+E | Cmd+D, Cmd+Shift+D |
+| Go to another pane | Ctrl+Shift+arrow | Cmd+Option+arrow |
+| Copy, paste | Ctrl+Shift+C, Ctrl+Shift+V | Cmd+C, Cmd+V |
+| Find in the terminal | Ctrl+Shift+F | Cmd+F |
+
+Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again.
 
 ## Built with
 

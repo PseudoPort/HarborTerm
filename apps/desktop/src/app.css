@@ -10,6 +10,15 @@
   --accent: #0f5a8a;
   --accent-tint: #dce9f6;
   --danger: #a3262a;
+  --danger-tint: #fbe9e9;
+  --good: #1f6f43;
+
+  /* The terminal is dark. */
+  --screen: #161e28;
+  --screen-bar: #243140;
+  --screen-ink: #dbe4ee;
+  --screen-ink-soft: #a3b1c2;
+  --screen-accent: #93c9f2;
 
   --font: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Mono", Consolas, Menlo, monospace;
@@ -28,6 +37,7 @@ body,
 #app {
   height: 100%;
   margin: 0;
+  overflow: hidden;
 }
 
 button,
@@ -36,7 +46,94 @@ input {
   color: inherit;
 }
 
+button {
+  cursor: pointer;
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.button:hover {
+  background: var(--side);
+}
+
+.button.main {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.button.main:hover {
+  background: #2c394a;
+}
+
+.button.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+}
+
+.icon-button:hover {
+  background: rgb(127 145 168 / 25%);
+}
+
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.field input {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.hint {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+}
+
+.problem {
+  margin: 12px 0 0;
+  color: var(--danger);
 }

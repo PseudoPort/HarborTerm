@@ -26,6 +26,34 @@ The app is one window: tabs across the top, and a narrow menu for Terminal, File
 | [VPN panel](wireframes/6-vpn-panel.png) | The networks behind the VPN, keep-alive options, SOCKS5 and port forwards |
 | Phones: [hosts](wireframes/7-android-hosts.png), [terminal](wireframes/8-android-terminal.png), [back after a break](wireframes/9-iphone-back-after-a-break.png) | A key bar for Esc, Ctrl and the arrows, and a quick return after iOS pauses the app |
 
+## SSH tabs
+
+SSH works in the app since M2, and it needs no VPN. These checks ran on Windows 11 against a small SSH server on the same computer.
+
+| Check | Result |
+| --- | --- |
+| Sign-in with a password, a key file, a locked key file, or a password and a one-time code | Works |
+| Host key of a new host | Shown first, and nothing is sent before you accept it |
+| Host key that has changed | Stops the connection until you confirm that you know why |
+| Jump hosts | Work, and each one has its own host key and sign-in |
+| Splits and more tabs on one host | Share one sign-in. A host that allows one shell for each connection gets more connections |
+| Lost connection | Comes back by itself after 1, 2, 4, 8, 15 and then every 30 seconds, without a question |
+| Saved password | Kept in the password store of the system, and forgotten when you say so |
+| 100,000 lines of output | Drawn in about a second, with a debug build |
+| OpenSSH servers, keys in an SSH agent, copy and paste, and the Mac | Not tested yet |
+
+New host keys go into HarborTerm's own list. It reads `~/.ssh/known_hosts` as well, but never writes to it.
+
+One test uses the real window like a person would. It needs Windows and takes about 10 seconds:
+
+```powershell
+npm --prefix apps/desktop run build
+cargo build -p harborterm-desktop -p harborterm-test-ssh-server --features tauri/custom-protocol --target-dir target/test-app
+node tools/test-app/test.mjs
+```
+
+The app keeps its hosts in your user folder. Set `HARBORTERM_DATA` to use another folder.
+
 ## VPN without administrator rights
 
 The VPN works as a normal user if the app handles the VPN packets itself. A usual VPN client creates a network adapter and changes routes, and Windows lets only administrators do that. OpenConnect documents the other way: [pass the packets to a program with its own small network stack](https://www.infradead.org/openconnect/nonroot.html).
@@ -301,12 +329,15 @@ The folders below are the target. They appear as the milestones need them.
 apps/desktop/          Tauri app and screens, later also Android and iOS
 crates/core/           sessions, profiles, routes, events
 crates/ssh/            SSH, SFTP, keys, known hosts
+crates/store/          saved hosts, and passwords in the OS keychain
+crates/test-ssh-server/ a small SSH server for the tests
 crates/vpn/            OpenConnect bridge and VPN supervisor
 crates/vpn-test/       command-line check for a VPN gateway
 crates/netstack/       in-app TCP/IP and VPN DNS
 crates/proxy/          SOCKS5 and port forwards
 native/openconnect/    build scripts and our patch
 tools/test-gateway/    a VPN gateway in WSL, and the test that uses it
+tools/test-app/        a test that uses the real window
 docs/                  this plan, the wireframes and the system map
 .github/workflows/     CI
 ```

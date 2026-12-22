@@ -13,8 +13,12 @@ publish = false
 [workspace.dependencies]
 harborterm-core = { path = "crates/core" }
 harborterm-netstack = { path = "crates/netstack" }
+harborterm-ssh = { path = "crates/ssh" }
+harborterm-store = { path = "crates/store" }
+harborterm-test-ssh-server = { path = "crates/test-ssh-server" }
 harborterm-vpn = { path = "crates/vpn" }
 ipnet = "2"
+keyring = "4.2"
 libloading = "0.9"
 rand = "0.10"
 rpassword = "7"
@@ -24,6 +28,7 @@ russh = { version = "0.66.2", default-features = false, features = [
     "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp",
     "key-ecdsa", "key-mldsa", "key-rsa", "key-encryption",
 ] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 smoltcp = { version = "0.14", default-features = false, features = [
     "std", "async", "medium-ip", "proto-ipv4", "proto-ipv6",
@@ -32,6 +37,7 @@ smoltcp = { version = "0.14", default-features = false, features = [
 ] }
 tauri = "2.13"
 tauri-build = "2.8"
+tempfile = "3"
 thiserror = "2"
 tokio = "1"
 windows-sys = "0.61"

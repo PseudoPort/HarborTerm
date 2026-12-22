@@ -2,12 +2,22 @@
   import { previewAddress, type AddressPreview, type Hop } from "./api";
   import Icon from "./Icon.svelte";
 
-  let input = $state("");
+  let {
+    value = $bindable(),
+    hint,
+    element = $bindable(),
+  }: { value: string; hint: string; element?: HTMLInputElement } = $props();
+
+  const id = $props.id();
   let preview = $state<AddressPreview | null>(null);
   let problem = $state("");
   let latest = 0;
 
-  async function check() {
+  $effect(() => {
+    void check(value);
+  });
+
+  async function check(input: string) {
     // Answers can come back out of order, so only the newest one counts.
     const turn = ++latest;
     if (!input.trim()) {
@@ -34,22 +44,23 @@
 </script>
 
 <div class="field">
-  <label for="address">Address</label>
+  <label for={id}>Address</label>
   <input
-    id="address"
+    {id}
+    class="mono"
     type="text"
     placeholder="user@host"
     autocomplete="off"
     autocapitalize="off"
     spellcheck="false"
-    aria-describedby="address-hint address-answer"
+    aria-describedby="{id}-hint {id}-answer"
     aria-invalid={problem !== ""}
-    bind:value={input}
-    oninput={check}
+    bind:value
+    bind:this={element}
   />
-  <p id="address-hint" class="hint">You can also paste a whole ssh command.</p>
+  <p id="{id}-hint" class="hint">{hint}</p>
 
-  <div id="address-answer" aria-live="polite">
+  <div id="{id}-answer" aria-live="polite">
     {#if problem}
       <p class="problem">{problem}</p>
     {:else if preview}
@@ -84,43 +95,6 @@
 </div>
 
 <style>
-  .field {
-    width: 100%;
-    max-width: 480px;
-  }
-
-  label {
-    display: block;
-    margin-bottom: 6px;
-    font-weight: 600;
-  }
-
-  input {
-    width: 100%;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--paper);
-    font-family: var(--mono);
-  }
-
-  input[aria-invalid="true"] {
-    border-color: var(--danger);
-  }
-
-  p {
-    margin: 6px 0 0;
-  }
-
-  .hint {
-    color: var(--ink-soft);
-  }
-
-  .problem {
-    margin-top: 12px;
-    color: var(--danger);
-  }
-
   .answer {
     display: flex;
     gap: 12px;
@@ -139,9 +113,5 @@
     display: block;
     color: var(--ink-soft);
     overflow-wrap: anywhere;
-  }
-
-  .mono {
-    font-family: var(--mono);
   }
 </style>
