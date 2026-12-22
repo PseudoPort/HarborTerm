@@ -4,6 +4,8 @@
 use std::ffi::{VaList, c_char, c_int};
 use std::fs::File;
 use std::io;
+#[cfg(target_vendor = "apple")]
+use std::io::Write;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram as StdDatagram;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,8 @@ use std::sync::Once;
 
 pub(crate) use libloading::os::unix::Library as Dll;
 use socket2::{SockRef, Type};
+#[cfg(target_vendor = "apple")]
+use tempfile::NamedTempFile;
 use tokio::net::UnixDatagram;
 
 use super::PacketPipe;
@@ -53,6 +57,31 @@ pub(crate) fn library_folders() -> Vec<PathBuf> {
     ["/opt/homebrew", "/usr/local"]
         .map(|brew| Path::new(brew).join("opt/openconnect/lib"))
         .into()
+}
+
+/// The certificates that this Mac trusts, also those from a company. The
+/// library itself only looks for the list of Homebrew, and most Macs have none.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn trusted_certificates() -> Option<NamedTempFile> {
+    use base64::Engine;
+
+    let found = rustls_native_certs::load_native_certs().certs;
+    if found.is_empty() {
+        return None;
+    }
+    let mut file = NamedTempFile::new().ok()?;
+    for certificate in found {
+        let text = base64::engine::general_purpose::STANDARD.encode(certificate);
+        writeln!(file, "-----BEGIN CERTIFICATE-----").ok()?;
+        for line in text.as_bytes().chunks(64) {
+            file.write_all(line)
+                .and_then(|()| file.write_all(b"\n"))
+                .ok()?;
+        }
+        writeln!(file, "-----END CERTIFICATE-----").ok()?;
+    }
+    file.flush().ok()?;
+    Some(file)
 }
 
 /// # Safety
@@ -135,5 +164,21 @@ impl PacketPipe for UnixDatagram {
             let is_v6 = packet.first().is_some_and(|first| first >> 4 == 6);
             header.extend(if is_v6 { HEADER_IPV6 } else { HEADER_IPV4 });
         }
+    }
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mac_trusts_the_usual_certificates() {
+        let file = trusted_certificates().unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        let count = |line: &str| text.lines().filter(|found| *found == line).count();
+        let certificates = count("-----BEGIN CERTIFICATE-----");
+        assert!(certificates > 50, "{certificates}");
+        assert_eq!(count("-----END CERTIFICATE-----"), certificates);
+        assert!(text.lines().all(|line| line.len() <= 64));
     }
 }

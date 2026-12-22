@@ -179,6 +179,8 @@ functions! {
     webview_load_changed: fn(*mut Info, *const RawWebPage) -> c_int;
     set_dpd: fn(*mut Info, c_int);
     setup_cmd_pipe: fn(*mut Info) -> RawCommandPipe;
+    set_system_trust: fn(*mut Info, c_uint);
+    set_cafile: fn(*mut Info, *const c_char) -> c_int;
     parse_url: fn(*mut Info, *const c_char) -> c_int;
     reset_ssl: fn(*mut Info);
     obtain_cookie: fn(*mut Info) -> c_int;
@@ -364,6 +366,9 @@ pub(crate) struct Session {
     info: *mut Info,
     context: *mut Context,
     remote: Arc<Remote>,
+    // The library reads it when it connects.
+    #[cfg(target_vendor = "apple")]
+    trusted: Option<tempfile::NamedTempFile>,
 }
 
 impl Session {
@@ -414,6 +419,8 @@ impl Session {
             context,
             remote,
             library: library.clone(),
+            #[cfg(target_vendor = "apple")]
+            trusted: system::trusted_certificates(),
         };
         // SAFETY: `info` is valid, and no callback runs before `sign_in`. The
         // pipe stays open until `vpninfo_free`. `Remote` never closes it, and
@@ -433,7 +440,30 @@ impl Session {
         if !session.remote.attach(pipe) {
             return Err(Error::Cancelled);
         }
+        #[cfg(target_vendor = "apple")]
+        session.trust_like_this_mac();
         Ok(session)
+    }
+
+    /// Without the list, the library keeps to its own one. The person then has
+    /// to look at more certificates, but nothing gets trusted by mistake.
+    #[cfg(target_vendor = "apple")]
+    fn trust_like_this_mac(&self) {
+        use std::os::unix::ffi::OsStrExt;
+
+        let file = self.trusted.as_ref();
+        let Some(path) =
+            file.and_then(|file| CString::new(file.path().as_os_str().as_bytes()).ok())
+        else {
+            return;
+        };
+        let functions = &self.library.functions;
+        // SAFETY: `info` is valid and the library copies the text.
+        unsafe {
+            if (functions.set_cafile)(self.info, path.as_ptr()) == 0 {
+                (functions.set_system_trust)(self.info, 0);
+            }
+        }
     }
 
     pub(crate) fn sign_in(&self, gateway: &Gateway) -> Result<(), Error> {

@@ -19,6 +19,11 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 zeroize.workspace = true
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+base64.workspace = true
+rustls-native-certs.workspace = true
+tempfile.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
 

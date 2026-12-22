@@ -11,7 +11,8 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "package:macos": "node ../../native/openconnect/collect-macos.mjs && tauri build --config src-tauri/package.macos.json --config ../../target/openconnect/macos.json"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
