@@ -1,33 +1,74 @@
 //! Signs in to a VPN gateway and gives the app the network behind it.
 //!
-//! OpenConnect does the VPN protocol. It is a separate DLL that is only loaded
-//! when somebody connects, so the app works the same without it. The packets go
-//! through a private pipe to `harborterm-netstack`, not through a network
-//! adapter, so none of this needs administrator rights.
-//!
-//! Only Windows is written so far.
+//! OpenConnect does the VPN protocol. It is a separate library that is only
+//! loaded when somebody connects, so the app works the same without it. The
+//! packets go through a private pipe to `harborterm-netstack`, not through a
+//! network adapter, so none of this needs administrator rights.
 
+mod connection;
+mod ffi;
 mod network;
 mod prompt;
+mod system;
+mod tunnel;
 
+use std::ffi::CStr;
+
+use serde::{Deserialize, Serialize};
+
+pub use connection::{Connection, connect};
+pub use ffi::Library;
 pub use network::Network;
 pub use prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret};
 
-#[cfg(windows)]
-mod connection;
-#[cfg(windows)]
-mod ffi;
-#[cfg(windows)]
-mod tunnel;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gateway {
+    /// A name or an `https://` address.
+    pub address: String,
+    pub protocol: Protocol,
+}
 
-#[cfg(windows)]
-pub use connection::{Connection, connect};
-#[cfg(windows)]
-pub use ffi::Library;
+/// The kinds of gateway that OpenConnect can talk to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Protocol {
+    #[default]
+    AnyConnect,
+    GlobalProtect,
+    Fortinet,
+    Pulse,
+    Juniper,
+    F5,
+    Array,
+}
+
+impl Protocol {
+    fn name(self) -> &'static CStr {
+        match self {
+            Self::AnyConnect => c"anyconnect",
+            Self::GlobalProtect => c"gp",
+            Self::Fortinet => c"fortinet",
+            Self::Pulse => c"pulse",
+            Self::Juniper => c"nc",
+            Self::F5 => c"f5",
+            Self::Array => c"array",
+        }
+    }
+}
+
+/// The connection to the gateway, once the tunnel is up. The session goes on
+/// while it is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    Up,
+    Down,
+}
 
 /// Why a connection could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("the OpenConnect library is not installed")]
+    NoLibrary,
     #[error("the VPN library could not be loaded: {0}")]
     Library(String),
     #[error("this gateway address does not work: {0}")]

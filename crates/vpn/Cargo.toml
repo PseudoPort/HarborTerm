@@ -12,13 +12,20 @@ publish.workspace = true
 harborterm-core.workspace = true
 harborterm-netstack.workspace = true
 ipnet.workspace = true
+libloading.workspace = true
+serde.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-libloading.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+
+[dev-dependencies]
+harborterm-test-ssh-server.workspace = true
+harborterm-test-vpn-gateway.workspace = true
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

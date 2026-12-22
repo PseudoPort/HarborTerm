@@ -3,73 +3,26 @@
 //! OpenConnect gets one end in place of a network adapter. The other end feeds
 //! the in-app network stack. Every message in the pipe is one IP packet.
 
-use std::fs::{File, OpenOptions};
-use std::hash::{BuildHasher, RandomState};
 use std::io;
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::time::Duration;
 
 use harborterm_netstack::Link;
-use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
 use tokio::sync::mpsc;
-use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
-use windows_sys::Win32::System::Pipes::{PIPE_READMODE_MESSAGE, SetNamedPipeHandleState};
+
+use crate::system::PacketPipe;
 
 /// Larger than any packet a VPN can carry.
 const LARGEST_PACKET: usize = 64 * 1024;
-const PIPE_BUFFER: u32 = 512 * 1024;
 const QUEUE: usize = 256;
+/// A full pipe on a Mac says that it is ready, and then takes nothing.
+const FULL: Duration = Duration::from_millis(1);
 
-/// Returns our end and OpenConnect's end.
-pub(crate) async fn pipe() -> io::Result<(NamedPipeServer, File)> {
-    let name = format!(
-        r"\\.\pipe\harborterm-{}-{:016x}",
-        std::process::id(),
-        RandomState::new().hash_one("tunnel"),
-    );
-    // One client only, and it must be the first pipe with this name. When
-    // another program gets in between, our own open below fails.
-    let ours = ServerOptions::new()
-        .pipe_mode(PipeMode::Message)
-        .first_pipe_instance(true)
-        .reject_remote_clients(true)
-        .max_instances(1)
-        .in_buffer_size(PIPE_BUFFER)
-        .out_buffer_size(PIPE_BUFFER)
-        .create(&name)?;
-    let theirs = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(FILE_FLAG_OVERLAPPED)
-        .open(&name)?;
-    read_whole_messages(&theirs)?;
-    // Returns at once, and nothing arrives without it.
-    ours.connect().await?;
-    Ok((ours, theirs))
-}
-
-/// A new client reads a stream of bytes, which would glue packets together.
-#[allow(unsafe_code)]
-fn read_whole_messages(pipe: &File) -> io::Result<()> {
-    let mode = PIPE_READMODE_MESSAGE;
-    // SAFETY: the handle is open for the whole call, `mode` outlives it, and
-    // null is allowed for the two settings that we leave alone.
-    let ok = unsafe {
-        SetNamedPipeHandleState(
-            pipe.as_raw_handle(),
-            &mode,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Carries packets between the pipe and the stack until one of them closes.
-pub(crate) fn carry(pipe: NamedPipeServer) -> Link {
+/// Carries packets between the pipe and the stack until one of them closes or
+/// the session has ended. A Mac does not say that the other end is closed.
+pub(crate) fn carry<P: PacketPipe>(
+    pipe: P,
+    ended: impl Future<Output = ()> + Send + 'static,
+) -> Link {
     let (outbound, mut from_stack) = mpsc::channel::<Vec<u8>>(QUEUE);
     let (to_stack, inbound) = mpsc::channel(QUEUE);
     tokio::spawn(async move {
@@ -80,7 +33,8 @@ pub(crate) fn carry(pipe: NamedPipeServer) -> Link {
                 match pipe.try_read(&mut buffer) {
                     Ok(0) => return Ok(()),
                     Ok(length) => {
-                        if to_stack.send(buffer[..length].to_vec()).await.is_err() {
+                        let packet = buffer[..length].get(P::HEADER..).unwrap_or_default();
+                        if to_stack.send(packet.to_vec()).await.is_err() {
                             return Ok(());
                         }
                     }
@@ -90,12 +44,17 @@ pub(crate) fn carry(pipe: NamedPipeServer) -> Link {
             }
         };
         let send = async {
+            let mut message = Vec::new();
             while let Some(packet) = from_stack.recv().await {
+                message.clear();
+                P::write_header(&packet, &mut message);
+                message.extend(packet);
                 loop {
                     pipe.writable().await?;
-                    match pipe.try_write(&packet) {
+                    match pipe.try_write(&message) {
                         Ok(_) => break,
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(error) if is_full(&error) => tokio::time::sleep(FULL).await,
                         Err(error) => return Err(error),
                     }
                 }
@@ -107,45 +66,102 @@ pub(crate) fn carry(pipe: NamedPipeServer) -> Link {
         tokio::select! {
             _ = receive => {}
             _ = send => {}
+            () = ended => {}
         }
     });
     Link { outbound, inbound }
 }
 
+fn is_full(error: &io::Error) -> bool {
+    const ENOBUFS: i32 = if cfg!(target_vendor = "apple") {
+        55
+    } else {
+        105
+    };
+    cfg!(unix) && error.raw_os_error() == Some(ENOBUFS)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::{Read, Write};
     use std::time::Duration;
 
     use super::*;
+    use crate::system::pipe;
+
+    /// The library's end, on either system.
+    fn framed<P: PacketPipe>(_: &P, packet: &[u8]) -> Vec<u8> {
+        let mut message = Vec::new();
+        P::write_header(packet, &mut message);
+        message.extend(packet);
+        message
+    }
+
+    fn write_whole(pipe: &mut File, message: &[u8]) {
+        assert_eq!(pipe.write(message).unwrap(), message.len());
+    }
 
     #[tokio::test]
     async fn packets_keep_their_edges_in_both_directions() {
         let (ours, mut theirs) = pipe().await.unwrap();
+        // The first half byte is the version of IP.
+        let sent = [20, 1400, 1].map(|size| vec![0x45; size]);
+        let expected = sent.clone().map(|packet| framed(&ours, &packet));
+        let received = [vec![0x45; 1300], vec![0x60; 40]];
+        let answers = received.clone().map(|packet| framed(&ours, &packet));
+        let (session, ended) = tokio::sync::oneshot::channel::<()>();
         let Link {
             outbound,
             mut inbound,
-        } = carry(ours);
+        } = carry(ours, async { drop(ended.await) });
 
-        for size in [20, 1400, 1] {
-            outbound.send(vec![7; size]).await.unwrap();
+        for packet in sent {
+            outbound.send(packet).await.unwrap();
         }
         let theirs = tokio::task::spawn_blocking(move || {
             let mut buffer = [0; 2000];
-            let sizes: Vec<_> = (0..3).map(|_| theirs.read(&mut buffer).unwrap()).collect();
-            assert_eq!(sizes, [20, 1400, 1]);
-            for size in [1300, 40] {
-                assert_eq!(theirs.write(&vec![9; size]).unwrap(), size);
+            for expected in expected {
+                let length = theirs.read(&mut buffer).unwrap();
+                assert_eq!(buffer[..length], expected);
+            }
+            for answer in answers {
+                write_whole(&mut theirs, &answer);
             }
             theirs
         })
         .await
         .unwrap();
-        assert_eq!(inbound.recv().await.unwrap(), vec![9; 1300]);
-        assert_eq!(inbound.recv().await.unwrap(), vec![9; 40]);
+        for expected in received {
+            assert_eq!(inbound.recv().await.unwrap(), expected);
+        }
 
-        drop(theirs);
+        drop((session, theirs));
         let end = tokio::time::timeout(Duration::from_secs(2), inbound.recv()).await;
         assert_eq!(end.expect("the closed pipe went unnoticed"), None);
+    }
+
+    #[tokio::test]
+    async fn a_full_pipe_loses_nothing() {
+        const COUNT: usize = 5000;
+        let (ours, mut theirs) = pipe().await.unwrap();
+        let header = framed(&ours, &[]).len();
+        let Link { outbound, .. } = carry(ours, std::future::pending());
+        let reader = tokio::task::spawn_blocking(move || {
+            // Long enough for the pipe to fill up.
+            std::thread::sleep(Duration::from_millis(100));
+            let mut buffer = [0; 2000];
+            for number in 0..COUNT {
+                let length = theirs.read(&mut buffer).unwrap();
+                assert_eq!(length, header + 1300);
+                assert_eq!(buffer[header..header + 8], (number as u64).to_be_bytes());
+            }
+        });
+        for number in 0..COUNT {
+            let mut packet = vec![0; 1300];
+            packet[..8].copy_from_slice(&(number as u64).to_be_bytes());
+            outbound.send(packet).await.unwrap();
+        }
+        reader.await.unwrap();
     }
 }

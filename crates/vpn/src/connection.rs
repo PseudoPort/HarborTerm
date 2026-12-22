@@ -1,21 +1,24 @@
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use harborterm_netstack::{Settings, Stack};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
-use crate::ffi::{Library, Session, Stopper};
-use crate::{EndReason, Error, Network, Prompt, tunnel};
+use crate::ffi::{Library, Listeners, Ready, Remote, Session};
+use crate::{EndReason, Error, Gateway, Line, Network, Prompt, system, tunnel};
 
 /// A working VPN connection. Dropping it disconnects.
 pub struct Connection {
     network: Network,
+    until: Option<SystemTime>,
     stack: Stack,
-    stop: StopOnDrop,
+    line: watch::Receiver<Line>,
+    remote: StopOnDrop,
     end: oneshot::Receiver<Result<EndReason, Error>>,
     ended: Option<EndReason>,
 }
 
-struct StopOnDrop(Arc<Stopper>);
+struct StopOnDrop(Arc<Remote>);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -23,42 +26,49 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// Signs in and opens the tunnel. `gateway` is a name or an `https://` address.
-///
-/// Dropping the future stops the sign-in.
+/// Signs in and opens the tunnel. Dropping the future stops the sign-in.
 pub async fn connect(
     library: Arc<Library>,
-    gateway: &str,
+    gateway: &Gateway,
     prompt: Box<dyn Prompt>,
 ) -> Result<Connection, Error> {
-    let (ours, theirs) = tunnel::pipe().await?;
-    let stop = StopOnDrop(Arc::default());
+    let (ours, theirs) = system::pipe().await?;
+    let remote = StopOnDrop(Arc::default());
     let (ready, wait_ready) = oneshot::channel();
+    let (send_line, line) = watch::channel(Line::Up);
+    let listeners = Listeners {
+        ready,
+        line: send_line,
+    };
     let (send_end, end) = oneshot::channel();
 
     // OpenConnect waits inside its own calls, so it gets a thread of its own.
-    let gateway = gateway.to_owned();
-    let stopper = stop.0.clone();
+    let gateway = gateway.clone();
+    let session_remote = remote.0.clone();
     std::thread::Builder::new()
         .name("openconnect".into())
         .spawn(move || {
-            let result =
-                Session::new(library, prompt, theirs, ready, stopper).and_then(|session| {
+            let result = Session::new(library, prompt, theirs, listeners, session_remote).and_then(
+                |session| {
                     session.sign_in(&gateway)?;
                     session.open_tunnel()?;
                     Ok(session.run())
-                });
+                },
+            );
             // The app may have stopped listening.
             let _ = send_end.send(result);
         })?;
 
-    let Ok(network) = wait_ready.await else {
+    let Ok(Ready { network, until }) = wait_ready.await else {
         return Err(match end.await {
             Ok(Err(error)) => error,
             Ok(Ok(EndReason::Disconnected)) => Error::Cancelled,
             _ => Error::Tunnel("it closed before it was ready".into()),
         });
     };
+    // The session has the other end of this channel.
+    let mut session = line.clone();
+    let ended = async move { while session.changed().await.is_ok() {} };
     let stack = Stack::start(
         Settings {
             addresses: network.addresses.clone(),
@@ -66,15 +76,28 @@ pub async fn connect(
             dns_servers: network.dns_servers.clone(),
             domain: network.domain.clone(),
         },
-        tunnel::carry(ours),
+        tunnel::carry(ours, ended),
     )?;
+    tokio::spawn(follow(line.clone(), stack.clone()));
     Ok(Connection {
         network,
+        until,
         stack,
-        stop,
+        line,
+        remote,
         end,
         ended: None,
     })
+}
+
+/// Streams wait while the tunnel is down.
+async fn follow(mut line: watch::Receiver<Line>, stack: Stack) {
+    while line.changed().await.is_ok() {
+        match *line.borrow_and_update() {
+            Line::Up => stack.resume(),
+            Line::Down => stack.pause(),
+        }
+    }
 }
 
 impl Connection {
@@ -85,6 +108,22 @@ impl Connection {
     /// Opens connections to hosts behind the VPN.
     pub fn stack(&self) -> &Stack {
         &self.stack
+    }
+
+    /// When the gateway ends the session, if it has said so.
+    pub fn until(&self) -> Option<SystemTime> {
+        self.until
+    }
+
+    /// Says when the tunnel goes down and comes back.
+    pub fn line(&self) -> watch::Receiver<Line> {
+        self.line.clone()
+    }
+
+    /// Makes a new connection for the same session, without the wait that the
+    /// library has between two tries. Streams stay open.
+    pub fn reconnect(&self) {
+        self.remote.0.reconnect();
     }
 
     /// Waits until the session ends by itself.
@@ -102,7 +141,7 @@ impl Connection {
 
     /// Signs off at the gateway and waits until that is done.
     pub async fn disconnect(mut self) -> EndReason {
-        self.stop.0.stop();
+        self.remote.0.stop();
         self.ended().await
     }
 }

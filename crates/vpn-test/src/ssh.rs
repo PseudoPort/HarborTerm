@@ -9,7 +9,7 @@ use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_s
 use russh::{ChannelMsg, Disconnect, client};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::windows::{ask_hidden, ask_yes};
+use crate::program::{ask_hidden, ask_yes};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 

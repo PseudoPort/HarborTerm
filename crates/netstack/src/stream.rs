@@ -27,8 +27,9 @@ impl TcpStream {
         Self { shared, handle }
     }
 
-    /// Waits until the other side has answered.
-    pub(crate) async fn connected(&mut self) -> io::Result<()> {
+    /// Waits until the other side has answered. `Stack::connect` has done that
+    /// already.
+    pub async fn connected(&mut self) -> io::Result<()> {
         std::future::poll_fn(|cx| {
             let mut state = self.shared.lock();
             let socket = state.tcp(self.handle);

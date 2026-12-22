@@ -1,12 +1,10 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use smoltcp::phy::ChecksumCapabilities;
-use smoltcp::socket::tcp;
-use smoltcp::wire::{IpProtocol, Ipv4Packet, Ipv4Repr, UdpPacket, UdpRepr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
+use super::server::answer_name;
 use super::*;
 
 const US: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -40,6 +38,40 @@ fn pair() -> (Stack, Stack) {
     )
 }
 
+/// Two stacks with a tunnel between them that loses everything while `works` is
+/// false.
+fn pair_with_a_tunnel() -> (Stack, Stack, watch::Sender<bool>) {
+    let works = watch::Sender::new(true);
+    let direction = || {
+        let (outbound, mut sent) = mpsc::channel(64);
+        let (deliver, inbound) = mpsc::channel(64);
+        let works = works.subscribe();
+        tokio::spawn(async move {
+            while let Some(packet) = sent.recv().await {
+                if *works.borrow() && deliver.send(packet).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (outbound, inbound)
+    };
+    let (to_server, from_us) = direction();
+    let (to_us, from_server) = direction();
+    let us = Link {
+        outbound: to_server,
+        inbound: from_server,
+    };
+    let server = Link {
+        outbound: to_us,
+        inbound: from_us,
+    };
+    (
+        Stack::start(settings(US), us).unwrap(),
+        Stack::start(settings(SERVER), server).unwrap(),
+        works,
+    )
+}
+
 /// Our side only, so the test can read and write the packets.
 fn alone() -> (Stack, mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>) {
     let (outbound, sent) = mpsc::channel(16);
@@ -49,17 +81,6 @@ fn alone() -> (Stack, mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>) {
 }
 
 impl Stack {
-    /// The app only calls out, so waiting for a call is for tests.
-    fn listen(&self, port: u16) -> TcpStream {
-        let mut socket = tcp::Socket::new(
-            tcp::SocketBuffer::new(vec![0; 16 * 1024]),
-            tcp::SocketBuffer::new(vec![0; 16 * 1024]),
-        );
-        socket.listen(port).unwrap();
-        let handle = self.shared.lock().sockets.add(socket);
-        TcpStream::new(self.shared.clone(), handle)
-    }
-
     fn socket_count(&self) -> usize {
         self.shared.lock().sockets.iter().count()
     }
@@ -145,64 +166,17 @@ async fn dropped_streams_leave_nothing_behind() {
     assert_eq!(lonely.socket_count(), before);
 }
 
-/// Answers one A query with `address`, or with "no such name".
-fn dns_answer(packet: &[u8], address: Option<[u8; 4]>) -> (String, Vec<u8>) {
-    let checksums = ChecksumCapabilities::default();
-    let ip = Ipv4Packet::new_checked(packet).unwrap();
-    let udp = UdpPacket::new_checked(ip.payload()).unwrap();
-    let query = udp.payload();
-
-    let mut name = Vec::new();
-    let mut at = 12;
-    while query[at] != 0 {
-        let end = at + 1 + query[at] as usize;
-        name.push(String::from_utf8_lossy(&query[at + 1..end]).into_owned());
-        at = end;
-    }
-
-    let mut answer = query.to_vec();
-    let code = if address.is_some() { 0 } else { 3 };
-    answer[2..4].copy_from_slice(&[0x81, 0x80 | code]);
-    if let Some(address) = address {
-        answer[7] = 1;
-        // Same name, type A, class IN, 60 seconds, 4 bytes
-        answer.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
-        answer.extend(address);
-    }
-
-    let udp_repr = UdpRepr {
-        src_port: udp.dst_port(),
-        dst_port: udp.src_port(),
-    };
-    let ip_repr = Ipv4Repr {
-        src_addr: ip.dst_addr(),
-        dst_addr: ip.src_addr(),
-        next_header: IpProtocol::Udp,
-        payload_len: udp_repr.header_len() + answer.len(),
-        hop_limit: 64,
-    };
-    let mut reply = vec![0; ip_repr.buffer_len() + ip_repr.payload_len];
-    let mut out = Ipv4Packet::new_unchecked(&mut reply);
-    ip_repr.emit(&mut out, &checksums);
-    udp_repr.emit(
-        &mut UdpPacket::new_unchecked(out.payload_mut()),
-        &ip_repr.src_addr.into(),
-        &ip_repr.dst_addr.into(),
-        answer.len(),
-        |buffer| buffer.copy_from_slice(&answer),
-        &checksums,
-    );
-    (name.join("."), reply)
-}
-
 #[tokio::test]
 async fn names_are_looked_up_inside_the_vpn() {
     let (us, mut sent, deliver) = alone();
     let server = tokio::spawn(async move {
         let mut asked = Vec::new();
-        for address in [Some([192, 0, 2, 10]), None] {
-            let (name, reply) = dns_answer(&sent.recv().await.unwrap(), address);
-            asked.push(name);
+        for address in [Some([192, 0, 2, 10].into()), None] {
+            let find = |name: &str| {
+                asked.push(name.to_owned());
+                address
+            };
+            let reply = answer_name(&sent.recv().await.unwrap(), find).unwrap();
             deliver.send(reply).await.unwrap();
         }
         // The tunnel stays open until the test ends.
@@ -220,4 +194,65 @@ async fn names_are_looked_up_inside_the_vpn() {
     // An address needs no name server.
     let found = us.resolve("192.0.2.9").await.unwrap();
     assert_eq!(found, [IpAddr::from([192, 0, 2, 9])]);
+}
+
+#[tokio::test]
+async fn a_stream_goes_on_as_soon_as_the_tunnel_is_back() {
+    let (us, server, works) = pair_with_a_tunnel();
+    let mut listener = server.listen(22);
+    let mut stream = us.connect((SERVER, 22).into()).await.unwrap();
+    listener.connected().await.unwrap();
+
+    works.send_replace(false);
+    stream.write_all(b"typed too early").await.unwrap();
+    // The wait between two tries doubles, so the next one is 4 seconds away.
+    tokio::time::sleep(Duration::from_millis(3200)).await;
+    us.pause();
+    works.send_replace(true);
+    us.resume();
+
+    let mut text = [0; 15];
+    timeout(Duration::from_millis(500), listener.read_exact(&mut text))
+        .await
+        .expect("it still waits")
+        .unwrap();
+    assert_eq!(&text, b"typed too early");
+}
+
+#[tokio::test]
+async fn silence_ends_a_stream_only_while_the_tunnel_works() {
+    let (us, server, works) = pair_with_a_tunnel();
+    let mut listener = server.listen(22);
+    let mut stream = us.connect((SERVER, 22).into()).await.unwrap();
+    listener.connected().await.unwrap();
+
+    // A quiet stream may stay quiet.
+    let later = |time| us.shared.lock().clock.skip(time);
+    later(Duration::from_secs(3600));
+    us.shared.changed();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    works.send_replace(false);
+    stream.write_all(b"hello").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    us.pause();
+    later(Duration::from_secs(3600));
+    us.shared.changed();
+    let mut buffer = [0; 1];
+    let wait = Duration::from_millis(100);
+    assert!(timeout(wait, stream.read(&mut buffer)).await.is_err());
+
+    us.resume();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(timeout(wait, stream.read(&mut buffer)).await.is_err());
+    for _ in 0..3 {
+        later(Duration::from_secs(60));
+        us.shared.changed();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let error = timeout(wait, stream.read(&mut buffer))
+        .await
+        .expect("it waits forever")
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
 }

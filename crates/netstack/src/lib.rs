@@ -5,7 +5,10 @@
 //! does that work itself: [`Stack::connect`] gives a stream that SSH can use
 //! like any other.
 
+mod clock;
 mod device;
+#[cfg(any(test, feature = "test-server"))]
+pub mod server;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -23,6 +26,7 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{DnsQueryType, HardwareAddress, IpCidr};
 use tokio::sync::{Notify, mpsc, watch};
 
+use clock::Clock;
 use device::Device;
 pub use stream::TcpStream;
 
@@ -35,6 +39,8 @@ const BATCH: usize = 64;
 const QUEUE_LIMIT: usize = 1024;
 /// How long a dropped connection may take to say goodbye.
 const LINGER: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(10);
+/// How long the other side may leave data unanswered while the tunnel works.
+const PATIENCE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(120);
 const FIRST_LOCAL_PORT: u16 = 49152;
 
 /// The address and name servers that the VPN gateway gave us.
@@ -71,6 +77,7 @@ pub(crate) struct Shared {
 }
 
 pub(crate) struct State {
+    clock: Clock,
     interface: Interface,
     device: Device,
     pub(crate) sockets: SocketSet<'static>,
@@ -80,6 +87,8 @@ pub(crate) struct State {
     next_port: u16,
     /// Streams that the caller dropped, with the time they get cut off.
     leaving: Vec<(SocketHandle, Instant)>,
+    /// Streams with data that the other side has not taken yet, and since when.
+    unanswered: Vec<(SocketHandle, Instant)>,
 }
 
 impl Shared {
@@ -105,7 +114,8 @@ impl Stack {
         // The operating system seeds RandomState. Sequence numbers and ports
         // must not be guessable from outside.
         config.random_seed = RandomState::new().hash_one(std::process::id());
-        let mut interface = Interface::new(config, &mut device, Instant::now());
+        let clock = Clock::new();
+        let mut interface = Interface::new(config, &mut device, clock.now());
 
         let mut too_many = false;
         interface.update_ip_addrs(|list| {
@@ -138,6 +148,7 @@ impl Stack {
 
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                clock,
                 interface,
                 device,
                 sockets,
@@ -146,6 +157,7 @@ impl Stack {
                 domain: settings.domain,
                 next_port: FIRST_LOCAL_PORT,
                 leaving: Vec::new(),
+                unanswered: Vec::new(),
             }),
             changed: Notify::new(),
             closed: watch::Sender::new(false),
@@ -263,6 +275,25 @@ impl Stack {
         }
     }
 
+    /// The tunnel is down for now. Time stands still for every stream, so none
+    /// of them gives up.
+    pub fn pause(&self) {
+        self.shared.lock().clock.pause();
+        self.shared.changed();
+    }
+
+    /// The tunnel works again. Lost packets go out at once.
+    pub fn resume(&self) {
+        let mut state = self.shared.lock();
+        if let Some(skipped) = state.clock.resume() {
+            for (_, since) in &mut state.unanswered {
+                *since += skipped;
+            }
+        }
+        drop(state);
+        self.shared.changed();
+    }
+
     /// True after the tunnel is gone. Every stream has ended by then.
     pub fn is_closed(&self) -> bool {
         self.shared.is_closed()
@@ -322,17 +353,22 @@ impl State {
         socket.close();
         // The last answer must be out before the socket goes away.
         socket.set_ack_delay(None);
-        self.leaving.push((handle, Instant::now() + LINGER));
+        self.leaving.push((handle, self.clock.now() + LINGER));
     }
 
     fn poll(&mut self) -> Option<Duration> {
-        let now = Instant::now();
+        let now = self.clock.advance();
         self.device.blocked = false;
+        let waiting = self.send_queues();
         self.interface
             .poll(now, &mut self.device, &mut self.sockets);
 
         let mut next = self.interface.poll_delay(now, &self.sockets);
+        if let Some(left) = self.give_up_on_silence(now, &waiting) {
+            next = Some(next.map_or(left, |next| next.min(left)));
+        }
         let sockets = &mut self.sockets;
+        let unanswered = &mut self.unanswered;
         let blocked = self.device.blocked;
         self.leaving.retain(|&(handle, deadline)| {
             let socket = sockets.get_mut::<tcp::Socket>(handle);
@@ -341,6 +377,7 @@ impl State {
             let done = matches!(socket.state(), tcp::State::Closed | tcp::State::TimeWait);
             if done && !blocked {
                 sockets.remove(handle);
+                unanswered.retain(|(known, _)| *known != handle);
                 return false;
             }
             if now >= deadline {
@@ -353,7 +390,66 @@ impl State {
             }
             true
         });
+        self.clock.expect(next);
         next.map(Into::into)
+    }
+
+    fn send_queues(&self) -> Vec<(SocketHandle, usize)> {
+        self.sockets
+            .iter()
+            .filter_map(|(handle, socket)| match socket {
+                smoltcp::socket::Socket::Tcp(tcp) => Some((handle, tcp.send_queue())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Ends the streams whose other side takes nothing any more. The time limit
+    /// of smoltcp would also end the ones that are only quiet.
+    ///
+    /// Returns the time until the next one. `before` is what every stream had
+    /// to send when this round began.
+    fn give_up_on_silence(
+        &mut self,
+        now: Instant,
+        before: &[(SocketHandle, usize)],
+    ) -> Option<smoltcp::time::Duration> {
+        let mut next = None;
+        for &(handle, before) in before {
+            let left = self.tcp(handle).send_queue();
+            let known = self
+                .unanswered
+                .iter()
+                .position(|(known, _)| *known == handle);
+            let since = match known {
+                Some(at) if left == 0 => {
+                    self.unanswered.swap_remove(at);
+                    continue;
+                }
+                None if left == 0 => continue,
+                Some(at) => {
+                    if left < before {
+                        self.unanswered[at].1 = now;
+                    }
+                    self.unanswered[at].1
+                }
+                None => {
+                    self.unanswered.push((handle, now));
+                    now
+                }
+            };
+            let mut wait = PATIENCE;
+            if now >= since + PATIENCE {
+                self.tcp(handle).abort();
+                self.unanswered.retain(|(known, _)| *known != handle);
+                // The next round sends the reset.
+                wait = smoltcp::time::Duration::ZERO;
+            } else {
+                wait -= now - since;
+            }
+            next = Some(next.map_or(wait, |next: smoltcp::time::Duration| next.min(wait)));
+        }
+        next
     }
 
     fn close(&mut self) {
@@ -369,6 +465,7 @@ impl State {
         for (handle, _) in std::mem::take(&mut self.leaving) {
             self.sockets.remove(handle);
         }
+        self.unanswered.clear();
     }
 }
 

@@ -37,7 +37,6 @@ impl Network {
     }
 
     /// A gateway that names no network wants all of the traffic.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn fill_in_defaults(&mut self) {
         if self.networks.is_empty() {
             for address in &self.addresses {
@@ -56,7 +55,6 @@ impl Network {
 
 /// Gateways write a network as `10.0.0.0/8`, as `10.0.0.0/255.0.0.0` or as one
 /// address.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_network(text: &str) -> Option<IpNet> {
     let text = text.trim();
     let network = match text.split_once('/') {

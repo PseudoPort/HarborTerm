@@ -109,6 +109,8 @@ cargo build -p harborterm-vpn-test --bins --examples
 tools\test-gateway\test.ps1
 ```
 
+On a Mac, where the library comes from Homebrew, `cargo test -p harborterm-vpn` signs in to a small gateway of our own. It also cuts the connection under an open stream, which has to carry on.
+
 To try another gateway, run `cargo run -p harborterm-vpn-test -- vpn.example.com`. It asks for the password on the screen, and prints the networks and names behind that gateway. It cannot sign in through a browser yet.
 
 ### Limits of this mode
@@ -353,6 +355,7 @@ crates/core/           sessions, profiles, routes, events
 crates/ssh/            SSH, SFTP, keys, known hosts
 crates/store/          saved hosts, and passwords in the OS keychain
 crates/test-ssh-server/ a small SSH server for the tests
+crates/test-vpn-gateway/ a small VPN gateway for the tests
 crates/vpn/            OpenConnect bridge and VPN supervisor
 crates/vpn-test/       command-line check for a VPN gateway
 crates/netstack/       in-app TCP/IP and VPN DNS

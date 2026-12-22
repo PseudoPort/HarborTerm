@@ -3,33 +3,35 @@
 //! The layouts and names come from `openconnect.h` of version 9.21, API 5.9.
 #![allow(unsafe_code)]
 
-use std::ffi::{CStr, CString, VaList, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::fs::File;
 use std::io::Write;
 use std::mem::ManuallyDrop;
-use std::net::TcpStream;
-use std::os::windows::io::{FromRawHandle, FromRawSocket, IntoRawHandle, RawHandle, RawSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
-use libloading::os::windows::{
-    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library as Dll,
-};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::network::parse_network;
 use crate::prompt::{Certificate, Choice, Field, FieldKind, Form, Level, Prompt};
-use crate::{EndReason, Error, Network};
+use crate::system::{self, CommandPipe, Dll, RawCommandPipe, RawTunnel};
+use crate::{EndReason, Error, Gateway, Line, Network};
 
 /// The same name that OpenConnect's own tool sends.
 const USER_AGENT: &CStr = c"AnyConnect-compatible OpenConnect VPN Agent";
 /// Seconds between two tries to start the faster UDP channel.
 const DTLS_RETRY: c_int = 60;
-/// Seconds to keep trying after the network went away.
-const RECONNECT_FOR: c_int = 300;
-const RECONNECT_INTERVAL: c_int = 10;
+/// Seconds to keep trying after the network went away. The gateway forgets the
+/// session long before that.
+const RECONNECT_FOR: c_int = 24 * 60 * 60;
+/// Seconds until the second try. Every further wait is this much longer.
+const RECONNECT_INTERVAL: c_int = 3;
+/// Seconds of silence before we ask the gateway for a sign of life. After twice
+/// that time without an answer, the library connects again.
+const SIGN_OF_LIFE: c_int = 20;
 
 const FIELD_TEXT: c_int = 1;
 const FIELD_PASSWORD: c_int = 2;
@@ -42,6 +44,8 @@ const FORM_CANCELLED: c_int = 1;
 const FORM_NEW_GROUP: c_int = 2;
 
 const COMMAND_CANCEL: &[u8] = b"x";
+/// Hangs up, and returns from the main loop with the session still valid.
+const COMMAND_PAUSE: &[u8] = b"p";
 
 // The C library's error numbers, which the main loop returns as negatives.
 const EPERM: c_int = 1;
@@ -119,22 +123,7 @@ type OnNewConfig = unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> c_
 type OnForm = unsafe extern "C" fn(*mut c_void, *mut RawForm) -> c_int;
 type OnLog = unsafe extern "C" fn(*mut c_void, c_int, *const c_char, ...);
 type OnTunnel = unsafe extern "C" fn(*mut c_void);
-
-unsafe extern "C" {
-    /// What `vsnprintf` really calls. Microsoft's C library has `vsnprintf` only
-    /// in its headers, so Rust can not link to that name there.
-    fn __stdio_common_vsprintf(
-        options: u64,
-        out: *mut c_char,
-        size: usize,
-        format: *const c_char,
-        locale: *const c_void,
-        args: VaList<'_>,
-    ) -> c_int;
-}
-
-/// Cuts long texts off and still ends them with a zero.
-const PRINTF_AS_IN_C99: u64 = 2;
+type OnSocket = unsafe extern "C" fn(*mut c_void, c_int);
 
 macro_rules! functions {
     ($($name:ident: fn($($argument:ty),*) $(-> $result:ty)?;)*) => {
@@ -162,14 +151,19 @@ functions! {
     vpninfo_free: fn(*mut Info);
     set_loglevel: fn(*mut Info, c_int);
     set_setup_tun_handler: fn(*mut Info, OnTunnel);
-    setup_cmd_pipe: fn(*mut Info) -> RawSocket;
+    set_reconnected_handler: fn(*mut Info, OnTunnel);
+    set_protect_socket_handler: fn(*mut Info, OnSocket);
+    set_protocol: fn(*mut Info, *const c_char) -> c_int;
+    set_dpd: fn(*mut Info, c_int);
+    setup_cmd_pipe: fn(*mut Info) -> RawCommandPipe;
     parse_url: fn(*mut Info, *const c_char) -> c_int;
     obtain_cookie: fn(*mut Info) -> c_int;
     make_cstp_connection: fn(*mut Info) -> c_int;
     setup_dtls: fn(*mut Info, c_int) -> c_int;
-    setup_tun_fd: fn(*mut Info, isize) -> c_int;
+    setup_tun_fd: fn(*mut Info, RawTunnel) -> c_int;
     mainloop: fn(*mut Info, c_int, c_int) -> c_int;
     get_ip_info: fn(*mut Info, *mut *const RawNetwork, *mut *const c_void, *mut *const c_void) -> c_int;
+    get_auth_expiration: fn(*mut Info) -> i64;
     get_peer_cert_hash: fn(*mut Info) -> *const c_char;
     get_dnsname: fn(*mut Info) -> *const c_char;
     set_option_value: fn(*mut RawField, *const c_char) -> c_int;
@@ -189,15 +183,35 @@ impl std::fmt::Debug for Library {
 }
 
 impl Library {
-    /// Loads the DLL. Its own libraries must be in the same folder. Windows
-    /// looks there and in its system folder, and nowhere else.
+    /// Where the library can be: next to the program, in the bundle of a Mac
+    /// app, where our build script leaves it, or where Homebrew has it.
+    pub fn find() -> Result<PathBuf, Error> {
+        let mut folders = Vec::new();
+        if let Ok(program) = std::env::current_exe()
+            && let Some(folder) = program.parent()
+        {
+            folders.push(folder.to_owned());
+            folders.push(folder.join("../Frameworks"));
+        }
+        if cfg!(debug_assertions) {
+            let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            folders.push(repository.join("target/openconnect/bin"));
+        }
+        folders.extend(system::library_folders());
+        folders
+            .into_iter()
+            .map(|folder| folder.join(system::LIBRARY))
+            .find(|file| file.exists())
+            .ok_or(Error::NoLibrary)
+    }
+
+    /// Loads the library with everything that it needs.
     pub fn load(path: &Path) -> Result<Arc<Self>, Error> {
         let failed = |error: &dyn std::fmt::Display| Error::Library(error.to_string());
         let path = std::path::absolute(path).map_err(|error| failed(&error))?;
-        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-        // SAFETY: this is our own build of OpenConnect. Loading it only runs
-        // the normal start code of the C libraries.
-        let dll = unsafe { Dll::load_with_flags(&path, flags) }.map_err(|error| failed(&error))?;
+        // SAFETY: this is OpenConnect. Loading it only runs the normal start
+        // code of the C libraries.
+        let dll = unsafe { system::load(&path) }.map_err(|error| failed(&error))?;
         // SAFETY: the types above match openconnect.h of the same version.
         let functions = unsafe { Functions::find(&dll) }.map_err(|error| failed(&error))?;
         // SAFETY: no arguments, and it may run more than once.
@@ -211,43 +225,81 @@ impl Library {
     }
 }
 
-/// Ends a session from another thread, at any moment.
+/// Reaches a session from another thread, at any moment.
 #[derive(Default)]
-pub(crate) struct Stopper(Mutex<StopState>);
+pub(crate) struct Remote(Mutex<RemoteState>);
 
 #[derive(Default)]
-enum StopState {
+enum RemoteState {
     #[default]
     NotStarted,
-    Running(ManuallyDrop<TcpStream>),
+    SigningIn(ManuallyDrop<CommandPipe>),
+    Working(ManuallyDrop<CommandPipe>),
     Stopped,
 }
 
-impl Stopper {
+impl Remote {
+    fn lock(&self) -> MutexGuard<'_, RemoteState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn stop(&self) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let StopState::Running(socket) = &*state {
+        let mut state = self.lock();
+        if let RemoteState::SigningIn(pipe) | RemoteState::Working(pipe) = &*state {
             // The library may be gone already, and then there is nothing to stop.
-            let _ = (&**socket).write_all(COMMAND_CANCEL);
+            let _ = (&**pipe).write_all(COMMAND_CANCEL);
         }
-        *state = StopState::Stopped;
+        *state = RemoteState::Stopped;
+    }
+
+    /// Connects again at once, with the same session. Only useful when the old
+    /// connection is lost, or when that is likely.
+    pub(crate) fn reconnect(&self) {
+        if let RemoteState::Working(pipe) = &*self.lock() {
+            let _ = (&**pipe).write_all(COMMAND_PAUSE);
+        }
     }
 
     /// False when somebody asked to stop before the session began.
-    fn attach(&self, socket: TcpStream) -> bool {
-        // The library closes the socket itself.
-        let socket = ManuallyDrop::new(socket);
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*state, StopState::Stopped) {
+    fn attach(&self, pipe: CommandPipe) -> bool {
+        // The library closes the pipe itself.
+        let pipe = ManuallyDrop::new(pipe);
+        let mut state = self.lock();
+        if matches!(*state, RemoteState::Stopped) {
             return false;
         }
-        *state = StopState::Running(socket);
+        *state = RemoteState::SigningIn(pipe);
         true
     }
 
-    fn detach(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = StopState::Stopped;
+    fn works(&self) {
+        let mut state = self.lock();
+        *state = match std::mem::replace(&mut *state, RemoteState::Stopped) {
+            RemoteState::SigningIn(pipe) => RemoteState::Working(pipe),
+            other => other,
+        };
     }
+
+    fn detach(&self) {
+        *self.lock() = RemoteState::Stopped;
+    }
+
+    fn was_stopped(&self) -> bool {
+        matches!(*self.lock(), RemoteState::Stopped)
+    }
+}
+
+/// Who hears about the session.
+pub(crate) struct Listeners {
+    /// Told once, when the tunnel is up.
+    pub(crate) ready: oneshot::Sender<Ready>,
+    pub(crate) line: watch::Sender<Line>,
+}
+
+pub(crate) struct Ready {
+    pub(crate) network: Network,
+    /// The gateway ends the session at this time.
+    pub(crate) until: Option<SystemTime>,
 }
 
 /// What the callbacks need. The library gives them a pointer to it.
@@ -257,7 +309,11 @@ struct Context {
     prompt: Box<dyn Prompt>,
     /// OpenConnect's end of the pipe, until the tunnel is up.
     pipe: Option<File>,
-    ready: Option<oneshot::Sender<Network>>,
+    /// The same end, when the library leaves it to us to close it.
+    in_use: Option<File>,
+    ready: Option<oneshot::Sender<Ready>>,
+    line: watch::Sender<Line>,
+    remote: Arc<Remote>,
     group: Option<CString>,
     /// The newest error messages, because the library's results are only numbers.
     errors: Vec<String>,
@@ -268,7 +324,7 @@ pub(crate) struct Session {
     library: Arc<Library>,
     info: *mut Info,
     context: *mut Context,
-    stopper: Arc<Stopper>,
+    remote: Arc<Remote>,
 }
 
 impl Session {
@@ -276,8 +332,8 @@ impl Session {
         library: Arc<Library>,
         prompt: Box<dyn Prompt>,
         pipe: File,
-        ready: oneshot::Sender<Network>,
-        stopper: Arc<Stopper>,
+        listeners: Listeners,
+        remote: Arc<Remote>,
     ) -> Result<Self, Error> {
         let level = prompt.log_level() as c_int;
         let context = Box::into_raw(Box::new(Context {
@@ -285,7 +341,10 @@ impl Session {
             info: ptr::null_mut(),
             prompt,
             pipe: Some(pipe),
-            ready: Some(ready),
+            in_use: None,
+            ready: Some(listeners.ready),
+            line: listeners.line,
+            remote: remote.clone(),
             group: None,
             errors: Vec::new(),
         }));
@@ -310,33 +369,37 @@ impl Session {
         let session = Self {
             info,
             context,
-            stopper,
+            remote,
             library: library.clone(),
         };
-        // SAFETY: `info` is valid, and no callback runs before `sign_in`.
-        let socket = unsafe {
+        // SAFETY: `info` is valid, and no callback runs before `sign_in`. The
+        // pipe stays open until `vpninfo_free`. `Remote` never closes it, and
+        // forgets it before that.
+        let pipe = unsafe {
             (*context).info = info;
             (functions.set_loglevel)(info, level);
             (functions.set_setup_tun_handler)(info, on_tunnel);
-            (functions.setup_cmd_pipe)(info)
+            (functions.set_reconnected_handler)(info, on_reconnected);
+            (functions.set_protect_socket_handler)(info, on_socket);
+            (functions.set_dpd)(info, SIGN_OF_LIFE);
+            system::command_pipe((functions.setup_cmd_pipe)(info))
         };
-        if socket == RawSocket::MAX {
-            return Err(Error::Library("it could not make its command pipe".into()));
-        }
-        // SAFETY: a connected socket that stays open until `vpninfo_free`.
-        // `Stopper` never closes it, and forgets it before that.
-        if !session
-            .stopper
-            .attach(unsafe { TcpStream::from_raw_socket(socket) })
-        {
+        let pipe = pipe.ok_or(Error::Library("it could not make its command pipe".into()))?;
+        if !session.remote.attach(pipe) {
             return Err(Error::Cancelled);
         }
         Ok(session)
     }
 
-    pub(crate) fn sign_in(&self, gateway: &str) -> Result<(), Error> {
+    pub(crate) fn sign_in(&self, gateway: &Gateway) -> Result<(), Error> {
         let functions = &self.library.functions;
-        let url = CString::new(gateway).map_err(|error| Error::Gateway(error.to_string()))?;
+        let protocol = gateway.protocol.name();
+        // SAFETY: `info` is valid and the library copies the text.
+        if unsafe { (functions.set_protocol)(self.info, protocol.as_ptr()) } != 0 {
+            return Err(Error::Library(self.reason()));
+        }
+        let url = CString::new(gateway.address.as_str())
+            .map_err(|error| Error::Gateway(error.to_string()))?;
         // SAFETY: `info` is valid and the library copies the text.
         if unsafe { (functions.parse_url)(self.info, url.as_ptr()) } != 0 {
             return Err(Error::Gateway(self.reason()));
@@ -344,7 +407,7 @@ impl Session {
         // SAFETY: `info` is valid. Callbacks run on this thread.
         match unsafe { (functions.obtain_cookie)(self.info) } {
             0 => Ok(()),
-            result if result > 0 || self.was_stopped() => Err(Error::Cancelled),
+            result if result > 0 || self.remote.was_stopped() => Err(Error::Cancelled),
             _ => Err(Error::SignIn(self.reason())),
         }
     }
@@ -353,7 +416,7 @@ impl Session {
         let functions = &self.library.functions;
         // SAFETY: `info` is valid and signed in.
         if unsafe { (functions.make_cstp_connection)(self.info) } != 0 {
-            return Err(if self.was_stopped() {
+            return Err(if self.remote.was_stopped() {
                 Error::Cancelled
             } else {
                 Error::Tunnel(self.reason())
@@ -368,21 +431,22 @@ impl Session {
     /// Carries the traffic until the session ends.
     pub(crate) fn run(&self) -> EndReason {
         let mainloop = self.library.functions.mainloop;
-        // SAFETY: `info` is valid and connected.
-        match -unsafe { mainloop(self.info, RECONNECT_FOR, RECONNECT_INTERVAL) } {
+        let result = loop {
+            // SAFETY: `info` is valid and connected.
+            match unsafe { mainloop(self.info, RECONNECT_FOR, RECONNECT_INTERVAL) } {
+                // After a pause, the next round connects again.
+                0 if !self.remote.was_stopped() => {}
+                result => break -result,
+            }
+        };
+        match result {
+            // It was between two rounds.
+            0 => EndReason::Disconnected,
             EINTR => EndReason::Disconnected,
             EPERM => EndReason::SessionExpired,
             EPIPE => EndReason::ClosedByGateway,
             _ => EndReason::Lost,
         }
-    }
-
-    fn was_stopped(&self) -> bool {
-        let state = self.stopper.0.lock();
-        matches!(
-            *state.unwrap_or_else(PoisonError::into_inner),
-            StopState::Stopped
-        )
     }
 
     fn reason(&self) -> String {
@@ -398,7 +462,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.stopper.detach();
+        self.remote.detach();
         // SAFETY: nothing uses `info` after this, and the callbacks can not run
         // any more when the context goes.
         unsafe {
@@ -610,19 +674,8 @@ unsafe fn choices(select: *mut RawSelect) -> Vec<Choice> {
 
 unsafe extern "C" fn on_log(context: *mut c_void, level: c_int, format: *const c_char, args: ...) {
     let mut buffer = [0u8; 2048];
-    // SAFETY: C's own function gets the format and arguments that belong
-    // together, and the real size of the buffer. It always ends with a zero.
-    let written = unsafe {
-        __stdio_common_vsprintf(
-            PRINTF_AS_IN_C99,
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            format,
-            ptr::null(),
-            args,
-        )
-    };
-    if written < 0 {
+    // SAFETY: the library gives us a format and the arguments for it.
+    if unsafe { system::print(&mut buffer, format, args) } < 0 {
         return;
     }
     let message = CStr::from_bytes_until_nul(&buffer).unwrap_or_default();
@@ -658,18 +711,47 @@ unsafe extern "C" fn on_tunnel(context: *mut c_void) {
             return;
         };
         let network = read_network(&library, info);
-        let handle: RawHandle = pipe.into_raw_handle();
-        if (library.functions.setup_tun_fd)(info, handle as isize) != 0 {
-            // The library did not take it, so it is still ours to close.
-            drop(File::from_raw_handle(handle));
+        let until = (library.functions.get_auth_expiration)(info);
+        let set = |tunnel| (library.functions.setup_tun_fd)(info, tunnel);
+        let Some(in_use) = system::hand_over(pipe, set) else {
             return;
-        }
+        };
+        (*context).in_use = in_use;
+        (*context).remote.works();
+        (*context).line.send_replace(Line::Up);
         if let (Some(ready), Some(network)) = ((*context).ready.take(), network) {
-            // Nobody waits any more when the person gave up. `Stopper` ends the
+            let until = u64::try_from(until).ok().filter(|until| *until > 0);
+            // Nobody waits any more when the person gave up. `Remote` ends the
             // session then.
-            let _ = ready.send(network);
+            let _ = ready.send(Ready {
+                network,
+                until: until.map(|until| SystemTime::UNIX_EPOCH + Duration::from_secs(until)),
+            });
         }
     }
+}
+
+/// The library makes a new connection. Once the tunnel is up, that means that
+/// the old one is lost. The faster channel over UDP comes and goes all the time.
+unsafe extern "C" fn on_socket(context: *mut c_void, socket: c_int) {
+    // SAFETY: our own pointer and an open socket, during the callback.
+    unsafe {
+        if system::is_tcp(socket) {
+            let context = context.cast::<Context>();
+            (*context).line.send_if_modified(|line| {
+                let was_up = *line == Line::Up;
+                if was_up {
+                    *line = Line::Down;
+                }
+                was_up
+            });
+        }
+    }
+}
+
+unsafe extern "C" fn on_reconnected(context: *mut c_void) {
+    // SAFETY: our own pointer, during the callback.
+    unsafe { (*context.cast::<Context>()).line.send_replace(Line::Up) };
 }
 
 /// # Safety

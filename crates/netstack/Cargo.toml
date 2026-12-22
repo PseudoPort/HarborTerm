@@ -12,5 +12,9 @@ publish.workspace = true
 smoltcp.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 
+[features]
+# The other end of a tunnel, for tests in other crates
+test-server = []
+
 [lints]
 workspace = true

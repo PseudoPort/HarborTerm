@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use harborterm_core::{HostAddress, Route, pick_route};
 use harborterm_vpn::{
-    Certificate, Connection, FieldKind, Form, Level, Library, Network, Prompt, Secret, connect,
+    Certificate, Connection, FieldKind, Form, Gateway, Level, Library, Network, Prompt, Protocol,
+    Secret, connect,
 };
 
 use crate::ssh;
@@ -25,8 +26,8 @@ Signs in to a VPN gateway and prints the networks and names behind it.
   --accept-host-key FP  go on without a question when the SSH host key is this one
   --run COMMAND         what to run over SSH (default: hostname)
   --stay SECONDS        keep the VPN open for some time before it disconnects
-  --library FILE        libopenconnect-5.dll (default: next to this program,
-                        then target\\openconnect\\bin)
+  --library FILE        the OpenConnect library (default: next to this program,
+                        then target/openconnect/bin, then Homebrew's)
   -v, -vv               more of OpenConnect's own messages
 
 Passwords are asked for on the screen. For automatic tests they can also come
@@ -103,7 +104,7 @@ pub fn main() -> ExitCode {
 async fn run(options: Options) -> Result<()> {
     let library = Library::load(&match &options.library {
         Some(path) => path.clone(),
-        None => find_library()?,
+        None => Library::find()?,
     })?;
     let answers = Answers {
         user: options.user.clone(),
@@ -120,7 +121,11 @@ async fn run(options: Options) -> Result<()> {
 
     let start = Instant::now();
     println!("Signing in to {}", options.gateway);
-    let mut connection = connect(library, &options.gateway, Box::new(answers)).await?;
+    let gateway = Gateway {
+        address: options.gateway.clone(),
+        protocol: Protocol::AnyConnect,
+    };
+    let mut connection = connect(library, &gateway, Box::new(answers)).await?;
     println!("Connected after {} ms", start.elapsed().as_millis());
     show(connection.network());
 
@@ -213,20 +218,6 @@ fn show(network: &Network) {
     line("Names", &network.names);
     line("Domain", network.domain.as_slice());
     line("Packet size", &[network.mtu]);
-}
-
-fn find_library() -> Result<PathBuf> {
-    const NAME: &str = "libopenconnect-5.dll";
-    let next_to_us = std::env::current_exe()?.with_file_name(NAME);
-    let from_source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/openconnect/bin")
-        .join(NAME);
-    [next_to_us, from_source]
-        .into_iter()
-        .find(|path| path.exists())
-        .ok_or_else(|| {
-            format!("{NAME} is missing. Run native\\openconnect\\build-windows.ps1").into()
-        })
 }
 
 fn secret_from(variable: &str) -> Option<Secret> {
