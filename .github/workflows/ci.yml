@@ -17,7 +17,7 @@ jobs:
   app:
     name: App on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -50,17 +50,60 @@ jobs:
         run: cargo fmt --all --check
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The VPN tests use the real library. Windows would have to build it first.
+
+      # The VPN tests and the finished app use the real library.
       - name: Install OpenConnect
         if: runner.os == 'macOS'
+        run: brew install openconnect
+      - name: Look for a finished OpenConnect
+        if: runner.os == 'Windows'
+        id: openconnect
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/openconnect/bin
+            target/openconnect/licenses
+          key: openconnect-${{ hashFiles('native/openconnect/**') }}
+      - name: Build OpenConnect
+        if: runner.os == 'Windows' && steps.openconnect.outputs.cache-hit != 'true'
+        env:
+          NAME: llvm-mingw-20261215-ucrt-x86_64
+          SHA256: 3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797
         run: |
-          brew install openconnect
-          echo "HARBORTERM_NEEDS_OPENCONNECT=1" >> "$GITHUB_ENV"
+          $file = "$env:RUNNER_TEMP\$env:NAME.zip"
+          Invoke-WebRequest "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/$env:NAME.zip" -OutFile $file
+          if ((Get-FileHash $file).Hash -ne $env:SHA256) { throw "The checksum of the compiler is wrong." }
+          7z x $file "-o$env:RUNNER_TEMP" -bso0
+          $env:PATH = "$env:RUNNER_TEMP\$env:NAME\bin;$env:PATH"
+          native\openconnect\build-windows.ps1
       - name: Test
+        env:
+          HARBORTERM_NEEDS_OPENCONNECT: 1
         run: cargo test --workspace --locked
-      - name: Build the app
+
+      - name: Package the Windows app
+        if: runner.os == 'Windows'
         working-directory: apps/desktop
-        run: npm run tauri build -- --no-bundle
+        run: npm run package:windows
+      - name: Install, start and remove the Windows app
+        if: runner.os == 'Windows'
+        run: tools\test-package\windows.ps1 (Get-Item target\release\bundle\nsis\*-setup.exe)
+      - name: Package the Mac app
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: npm run package:macos
+      - name: Start the Mac app without Homebrew
+        if: runner.os == 'macOS'
+        run: tools/test-package/macos.sh target/release/bundle/macos/HarborTerm.app
+      - name: Keep the packages for a week
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HarborTerm for ${{ runner.os }}
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/dmg/*.dmg
+          retention-days: 7
+          if-no-files-found: error
 
   secrets:
     name: No secrets in the repository

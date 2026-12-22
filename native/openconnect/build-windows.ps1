@@ -86,3 +86,27 @@ while ($queue.Count -gt 0) {
     }
 }
 Get-ChildItem $bin -Filter *.dll | Select-Object Name, Length
+
+# 5. The licenses allow all this as long as people get the texts and the sources
+$licenses = Join-Path $out 'licenses'
+$ours = Join-Path $licenses 'openconnect'
+New-Item -ItemType Directory -Force $ours | Out-Null
+Copy-Item (Join-Path $libs 'clang64\share\licenses\*') $licenses -Recurse -Force
+# Some packages come without their text.
+Copy-Item (Join-Path $here 'licenses\*') $licenses -Recurse -Force
+foreach ($name in 'COPYING.LGPL', 'AUTHORS') { Copy-Item (Join-Path $tree $name) $ours -Force }
+$sources = foreach ($line in Get-Content $list) {
+    $package = Join-Path $downloads ($line -split '\s+', 2)[1]
+    $about = Invoke-Tool $tar @('-xOf', $package, '.PKGINFO')
+    $base = ($about | Select-String '^pkgbase = (\S+)').Matches[0].Groups[1].Value
+    $version = ($about | Select-String '^pkgver = (\S+)').Matches[0].Groups[1].Value
+    "https://repo.msys2.org/mingw/sources/$base-$version.src.tar.zst"
+}
+@(
+    'HarborTerm uses these libraries as separate files, and you may replace them. Their licenses are in'
+    'the folders next to this file. Their sources are here:'
+    ''
+    'https://www.infradead.org/openconnect/download/openconnect-9.21.tar.gz'
+    'https://github.com/PseudoPort/HarborTerm/tree/main/native/openconnect (our changes to it)'
+    $sources | Sort-Object -Unique
+) | Set-Content (Join-Path $licenses 'SOURCES.txt') -Encoding utf8
