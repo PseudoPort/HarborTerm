@@ -1,5 +1,6 @@
 <script lang="ts">
   import AddressCheck from "./lib/AddressCheck.svelte";
+  import { inApp } from "./lib/api";
   import Icon, { type IconName } from "./lib/Icon.svelte";
 
   type View = "terminal" | "files" | "hosts" | "vpn";
@@ -15,37 +16,47 @@
   let view = $derived(views.find((v) => v.id === current)!);
 </script>
 
-<div class="app">
-  <header>
-    <Icon name="anchor" />
-    <span>HarborTerm</span>
-  </header>
-
-  <nav aria-label="Main">
-    {#each views as { id, label, icon } (id)}
-      <button
-        type="button"
-        aria-current={current === id ? "page" : undefined}
-        onclick={() => (current = id)}
-      >
-        <Icon name={icon} />
-        {label}
-      </button>
-    {/each}
-  </nav>
-
+{#if !inApp}
   <main>
-    <h1>{view.empty}</h1>
-    {#if current === "terminal"}
-      <p>Connecting is not built yet. You can already check how an address is read.</p>
-      <AddressCheck />
-    {:else if current === "vpn"}
-      <p>SSH and SFTP work without one.</p>
-    {/if}
+    <h1>This page only works in the HarborTerm window</h1>
+    <p>
+      A browser cannot reach the app. Close this tab and use the window that opened by itself after
+      <code>npm run tauri dev</code>.
+    </p>
   </main>
+{:else}
+  <div class="app">
+    <header>
+      <Icon name="anchor" />
+      <span>HarborTerm</span>
+    </header>
 
-  <footer>No VPN in use</footer>
-</div>
+    <nav aria-label="Main">
+      {#each views as { id, label, icon } (id)}
+        <button
+          type="button"
+          aria-current={current === id ? "page" : undefined}
+          onclick={() => (current = id)}
+        >
+          <Icon name={icon} />
+          {label}
+        </button>
+      {/each}
+    </nav>
+
+    <main>
+      <h1>{view.empty}</h1>
+      {#if current === "terminal"}
+        <p>Connecting is not built yet. You can already check how an address is read.</p>
+        <AddressCheck />
+      {:else if current === "vpn"}
+        <p>SSH and SFTP work without one.</p>
+      {/if}
+    </main>
+
+    <footer>No VPN in use</footer>
+  </div>
+{/if}
 
 <style>
   .app {

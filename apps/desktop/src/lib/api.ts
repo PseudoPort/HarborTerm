@@ -1,5 +1,8 @@
 // Every call into the Rust core goes through this file.
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+
+/** False when somebody opens the page of the dev server in a browser. */
+export const inApp = isTauri();
 
 export interface Hop {
   user: string | null;

@@ -64,7 +64,13 @@
           {:else}
             <strong>Connects directly</strong>
           {/if}
-          <span class="mono">{show(preview.address)}</span>
+          {#if preview.address.user?.includes("@")}
+            <!-- Only the last @ sign separates the user name from the host. -->
+            <span class="mono">{show({ ...preview.address, user: null })}</span>
+            <span>User name: <span class="mono">{preview.address.user}</span></span>
+          {:else}
+            <span class="mono">{show(preview.address)}</span>
+          {/if}
           {#if preview.address.jumpHosts.length > 0}
             <span>Through {preview.address.jumpHosts.map(show).join(", then ")}</span>
           {/if}
@@ -129,7 +135,7 @@
     min-width: 0;
   }
 
-  .answer span {
+  .answer div > span {
     display: block;
     color: var(--ink-soft);
     overflow-wrap: anywhere;

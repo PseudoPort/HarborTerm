@@ -274,6 +274,11 @@ mod tests {
         let c = ok("ops@corp.example@bastion");
         assert_eq!(c.user.as_deref(), Some("ops@corp.example"));
         assert_eq!(c.host, "bastion");
+
+        // An access gateway takes the real target as a part of the user name.
+        let d = ok("12345@root@192.0.2.10@gate.corp.example");
+        assert_eq!(d.user.as_deref(), Some("12345@root@192.0.2.10"));
+        assert_eq!((d.host.as_str(), d.port), ("gate.corp.example", 22));
     }
 
     #[test]
