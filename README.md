@@ -52,7 +52,7 @@ npm run tauri dev
 | Copy, paste | Ctrl+Shift+C, Ctrl+Shift+V | Cmd+C, Cmd+V |
 | Find in the terminal | Ctrl+Shift+F | Cmd+F |
 
-Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again.
+Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal.
 
 ## Built with
 

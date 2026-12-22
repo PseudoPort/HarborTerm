@@ -37,6 +37,8 @@ SSH works in the app since M2, and it needs no VPN. These checks ran on Windows 
 | Host key that has changed | Stops the connection until you confirm that you know why |
 | Jump hosts | Work, and each one has its own host key and sign-in |
 | Splits and more tabs on one host | Share one sign-in. A host that allows one shell for each connection gets more connections |
+| Opening an ended shell again | Clears the terminal. The old connection closed with its last shell, so this signs in again |
+| Host that ends a session at once | The app tries once more with a connection of its own, then says that the host did it |
 | Lost connection | Comes back by itself after 1, 2, 4, 8, 15 and then every 30 seconds, without a question |
 | Saved password | Kept in the password store of the system, and forgotten when you say so |
 | 100,000 lines of output | Drawn in about a second, with a debug build |

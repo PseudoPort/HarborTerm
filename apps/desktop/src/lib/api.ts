@@ -51,7 +51,8 @@ export type Status =
   | { kind: "connecting" }
   | { kind: "connected" }
   | { kind: "waiting"; seconds: number; problem: string }
-  | { kind: "ended"; code: number | null }
+  /** "early" means that the host did it before the person typed anything. */
+  | { kind: "ended"; code: number | null; early: boolean }
   | { kind: "failed"; problem: string };
 
 export interface HostKey {

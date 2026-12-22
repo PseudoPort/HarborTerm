@@ -28,8 +28,19 @@ pub struct Rules {
     pub key: Option<PublicKey>,
     /// A one-time code, asked after the password in the same conversation.
     pub code: Option<String>,
-    /// How many terminals one connection may have.
-    pub one_shell: bool,
+    pub shells: Shells,
+}
+
+/// Which shells may run on one connection.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shells {
+    #[default]
+    All,
+    OneAtATime,
+    /// Later ones end at once with code 1, also when the first one is gone.
+    OnlyTheFirst,
+    /// Every one ends at once with code 1.
+    None,
 }
 
 impl Rules {
@@ -204,6 +215,7 @@ impl server::Server for Server {
         Visitor {
             server: self.clone(),
             password_was_right: false,
+            had_a_shell: false,
             shells: HashMap::new(),
         }
     }
@@ -212,6 +224,7 @@ impl server::Server for Server {
 struct Visitor {
     server: Server,
     password_was_right: bool,
+    had_a_shell: bool,
     shells: HashMap<ChannelId, Shell>,
 }
 
@@ -297,7 +310,7 @@ impl server::Handler for Visitor {
         reply: ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<(), russh::Error> {
-        if self.server.rules.one_shell && !self.shells.is_empty() {
+        if self.server.rules.shells == Shells::OneAtATime && !self.shells.is_empty() {
             reply
                 .reject(ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
@@ -379,7 +392,19 @@ impl server::Handler for Visitor {
         session: &mut Session,
     ) -> Result<(), russh::Error> {
         session.channel_success(channel)?;
-        session.data(channel, &b"Welcome to the test host\r\n$ "[..])
+        let is_first = !std::mem::replace(&mut self.had_a_shell, true);
+        let may_run = match self.server.rules.shells {
+            Shells::All | Shells::OneAtATime => true,
+            Shells::OnlyTheFirst => is_first,
+            Shells::None => false,
+        };
+        if may_run {
+            return session.data(channel, &b"Welcome to the test host\r\n$ "[..]);
+        }
+        session.data(channel, &b"Your access has run out\r\n"[..])?;
+        let handle = session.handle();
+        tokio::spawn(async move { finish(&handle, channel, 1).await });
+        Ok(())
     }
 
     async fn exec_request(

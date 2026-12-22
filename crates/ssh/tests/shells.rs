@@ -9,7 +9,7 @@ use harborterm_ssh::{
     BoxFuture, Form, HostKey, Input, KnownHosts, Link, Prompt, Screen, Secret, SecretId, Shell,
     Size, Status, Target,
 };
-use harborterm_test_ssh_server::{Cable, Rules, TestServer};
+use harborterm_test_ssh_server::{Cable, Rules, Shells, TestServer};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey};
 use tokio::sync::Notify;
@@ -170,6 +170,13 @@ fn with_password() -> Rules {
     }
 }
 
+fn ended(code: u32) -> Status {
+    Status::Ended {
+        code: Some(code),
+        early: false,
+    }
+}
+
 async fn type_in(shell: &Shell, text: &str) {
     let input = shell.input();
     input.send(Input::Data(text.into())).await.unwrap();
@@ -197,7 +204,7 @@ async fn a_terminal_works_from_start_to_end() {
     type_in(&shell, "count 20000\r").await;
     screen.sees("line 20000\r\n").await;
     type_in(&shell, "exit 3\r").await;
-    screen.is(Status::Ended { code: Some(3) }).await;
+    screen.is(ended(3)).await;
 
     let input = shell.input();
     input.send(Input::Reconnect).await.unwrap();
@@ -417,7 +424,7 @@ async fn shells_left(server: &TestServer, count: usize) {
 #[tokio::test]
 async fn a_host_with_one_shell_per_connection_gets_more_connections() {
     let rules = Rules {
-        one_shell: true,
+        shells: Shells::OneAtATime,
         ..with_password()
     };
     let server = TestServer::start(0, rules).await.unwrap();
@@ -431,6 +438,73 @@ async fn a_host_with_one_shell_per_connection_gets_more_connections() {
     let _second_shell = Shell::open(link, second.clone(), SIZE);
     second.is(Status::Connected).await;
     assert_eq!(server.sign_ins(), 2);
+}
+
+#[tokio::test]
+async fn opening_again_does_not_use_the_old_sign_in() {
+    let rules = Rules {
+        shells: Shells::OnlyTheFirst,
+        ..with_password()
+    };
+    let server = TestServer::start(0, rules).await.unwrap();
+    let home = Home::new();
+    let address = format!("tester@127.0.0.1:{}", server.port());
+    let screen = Fake::new(&["right"]);
+    let shell = Shell::open(home.link(&address), screen.clone(), SIZE);
+    screen.is(Status::Connected).await;
+    type_in(&shell, "exit 1\r").await;
+    screen.is(ended(1)).await;
+
+    shell.input().send(Input::Reconnect).await.unwrap();
+    screen.is(Status::Connected).await;
+    type_in(&shell, "hostname\r").await;
+    screen.sees("internal-test-host").await;
+    assert_eq!(server.sign_ins(), 2);
+    assert_eq!(screen.questions().len(), 1, "the password is still known");
+    assert!(!screen.log.lock().unwrap().text.contains("run out"));
+}
+
+#[tokio::test]
+async fn a_shell_that_cannot_share_gets_its_own_sign_in() {
+    let rules = Rules {
+        shells: Shells::OnlyTheFirst,
+        ..with_password()
+    };
+    let server = TestServer::start(0, rules).await.unwrap();
+    let home = Home::new();
+    let link = home.link(&format!("tester@127.0.0.1:{}", server.port()));
+    let first = Fake::new(&["right"]);
+    let _first_shell = Shell::open(link.clone(), first.clone(), SIZE);
+    first.is(Status::Connected).await;
+
+    let second = Fake::new(&[]);
+    let second_shell = Shell::open(link, second.clone(), SIZE);
+    second.sees("run out").await;
+    second.sees("Welcome").await;
+    type_in(&second_shell, "hostname\r").await;
+    second.sees("internal-test-host").await;
+    assert_eq!(server.sign_ins(), 2);
+    first.is(Status::Connected).await;
+}
+
+#[tokio::test]
+async fn a_host_that_ends_every_shell_is_not_asked_forever() {
+    let rules = Rules {
+        shells: Shells::None,
+        ..with_password()
+    };
+    let server = TestServer::start(0, rules).await.unwrap();
+    let home = Home::new();
+    let screen = Fake::new(&["right"]);
+    let address = format!("tester@127.0.0.1:{}", server.port());
+    let _shell = Shell::open(home.link(&address), screen.clone(), SIZE);
+    let refused = Status::Ended {
+        code: Some(1),
+        early: true,
+    };
+    screen.is(refused).await;
+    screen.sees("run out").await;
+    assert_eq!(server.sign_ins(), 1);
 }
 
 #[tokio::test]
@@ -465,7 +539,7 @@ async fn a_start_command_replaces_the_shell() {
     let address = format!("tester@127.0.0.1:{}", server.port());
     let link = home.link_with(&address, Some("hostname"));
     let _shell = Shell::open(link, screen.clone(), SIZE);
-    screen.is(Status::Ended { code: Some(0) }).await;
+    screen.is(ended(0)).await;
     screen.sees("internal-test-host").await;
 }
 

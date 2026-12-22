@@ -6,6 +6,7 @@ use russh::{ChannelMsg, ChannelWriteHalf};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::link::Connection;
 use crate::{BoxFuture, Error, Link, Prompt};
 
 /// Seconds before each new try after a lost connection. The last one repeats.
@@ -32,6 +33,8 @@ pub enum Status {
     /// The shell has ended. [`Input::Reconnect`] opens a new one.
     Ended {
         code: Option<u32>,
+        /// The host did this by itself, before the person typed anything.
+        early: bool,
     },
     /// It needs the person. [`Input::Reconnect`] tries again.
     Failed {
@@ -71,6 +74,9 @@ impl Shell {
             screen,
             input: receive_input,
             size: receive_size,
+            connection: None,
+            is_first: true,
+            typed: false,
             to_host: None,
         };
         tokio::spawn(async move {
@@ -111,6 +117,11 @@ struct Run {
     screen: Arc<dyn Screen>,
     input: mpsc::Receiver<Input>,
     size: watch::Receiver<Size>,
+    /// Only while the shell runs. The last shell to let go closes it.
+    connection: Option<Arc<Connection>>,
+    /// No other shell came before this one on its connection.
+    is_first: bool,
+    typed: bool,
     to_host: Option<ChannelWriteHalf<Msg>>,
 }
 
@@ -133,10 +144,27 @@ impl Run {
                     // Old key presses must not end up in a new shell.
                     while self.input.try_recv().is_ok() {}
                     self.screen.status(Status::Connected);
-                    match self.carry(channel).await {
+                    let end = self.carry(channel).await;
+                    self.let_go();
+                    let refused = match &end {
+                        Ok(End::Lost) => false,
+                        Ok(End::Ended(code)) => {
+                            let is_shell = self.link.target().command.is_none();
+                            is_shell && !self.typed && *code != Some(0)
+                        }
+                        Err(_) => true,
+                    };
+                    // For some gateways a sign-in counts for one shell only, or
+                    // only for a while.
+                    if refused && !self.is_first {
+                        self.link = Arc::new(self.link.separate().await);
+                        continue;
+                    }
+                    match end {
                         Ok(End::Lost) => "The connection got lost.".to_owned(),
                         Ok(End::Ended(code)) => {
-                            self.screen.status(Status::Ended { code });
+                            let early = refused;
+                            self.screen.status(Status::Ended { code, early });
                             self.wait(None).await;
                             was_connected = false;
                             continue;
@@ -148,6 +176,7 @@ impl Run {
                     }
                 }
                 Err(error) => {
+                    self.let_go();
                     was_connected &= !error.needs_person();
                     error.to_string()
                 }
@@ -162,6 +191,11 @@ impl Run {
             };
             self.wait(delay).await;
         }
+    }
+
+    fn let_go(&mut self) {
+        self.to_host = None;
+        self.connection = None;
     }
 
     /// Until the time is over, or the person does not want to wait.
@@ -185,14 +219,19 @@ impl Run {
         }
     }
 
-    async fn start(&mut self) -> Result<russh::Channel<Msg>, Error> {
+    async fn connect(&mut self) -> Result<Arc<Connection>, Error> {
         let connection = self.link.connection(self.screen.clone()).await?;
-        let channel = match connection.open_session().await {
+        self.is_first = connection.is_first_shell();
+        Ok(self.connection.insert(connection).clone())
+    }
+
+    async fn start(&mut self) -> Result<russh::Channel<Msg>, Error> {
+        self.typed = false;
+        let channel = match self.connect().await?.open_session().await {
             // Another shell may already use the only place on this connection.
-            Err(russh::Error::ChannelOpenFailure(_)) => {
+            Err(russh::Error::ChannelOpenFailure(_)) if !self.is_first => {
                 self.link = Arc::new(self.link.separate().await);
-                let connection = self.link.connection(self.screen.clone()).await?;
-                connection.open_session().await?
+                self.connect().await?.open_session().await?
             }
             channel => channel?,
         };
@@ -229,12 +268,15 @@ impl Run {
                 }
             }
         };
-        let (input, size) = (&mut self.input, &mut self.size);
+        let (input, size, typed) = (&mut self.input, &mut self.size, &mut self.typed);
         let write = async {
             loop {
                 let sent = tokio::select! {
                     Some(input) = input.recv() => match input {
-                        Input::Data(data) => to_host.data_bytes(data).await,
+                        Input::Data(data) => {
+                            *typed = true;
+                            to_host.data_bytes(data).await
+                        }
                         Input::Reconnect => Ok(()),
                     },
                     Ok(()) = size.changed() => {

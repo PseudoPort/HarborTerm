@@ -30,9 +30,11 @@
   const REPORT_AFTER = 64 * 1024;
 
   // A lost program may have left the terminal in a mode of its own: a second
-  // screen, mouse reports, marked pastes, a hidden cursor.
+  // screen, mouse reports, marked pastes, a hidden cursor. Leaving the second
+  // screen moves the cursor to its saved place, so save it first. Without a
+  // second screen it would jump to the top and cover the old text.
   const NORMAL_MODE =
-    "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[!p\x1b[?25h\r\n";
+    "\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l\x1b[!p\x1b[?25h\r\n";
 
   const theme = {
     background: "#161e28",
@@ -144,7 +146,15 @@
     }
   }
 
+  /** Clears the text, also above the screen, and every mode. */
+  const RESET = "\x1bc";
+
   function setStatus(status: api.Status) {
+    if (pane.status.kind === "ended" && status.kind === "connecting") {
+      // Not terminal.reset(), because text may still wait to be drawn.
+      terminal.write(RESET);
+      wasConnected = false;
+    }
     pane.status = status;
     pane.since = Date.now();
     pane.question = null;
@@ -335,7 +345,14 @@
         <button type="button" class="button" onclick={reconnect}>Try now</button>
       {:else if pane.status.kind === "ended"}
         <span>
-          The shell has ended{pane.status.code ? ` with code ${pane.status.code}` : ""}.
+          {#if pane.status.early}
+            The host ended the session before you typed anything{pane.status.code
+              ? ` (code ${pane.status.code})`
+              : ""}. The text above may say why. Gateways do this when your access has run out, or
+            when you have too many open sessions.
+          {:else}
+            The shell has ended{pane.status.code ? ` with code ${pane.status.code}` : ""}.
+          {/if}
         </span>
         <button type="button" class="button" onclick={reconnect}>Open again</button>
         <button type="button" class="button" onclick={onclose}>Close</button>

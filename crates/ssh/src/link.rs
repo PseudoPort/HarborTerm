@@ -1,5 +1,6 @@
 use std::iter::once;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use harborterm_core::HostAddress;
@@ -28,7 +29,7 @@ pub struct Target {
 }
 
 /// One host that shells can share. It signs in when the first one needs it, and
-/// again after the connection got lost.
+/// again after the connection got lost or its last shell has ended.
 pub struct Link {
     target: Target,
     known_hosts: Arc<KnownHosts>,
@@ -37,7 +38,9 @@ pub struct Link {
 
 #[derive(Default)]
 struct State {
-    connection: Option<Arc<Connection>>,
+    /// The shells hold it. An old sign-in without a shell would only wait for
+    /// a gateway to get tired of it.
+    connection: Weak<Connection>,
     answers: Answers,
 }
 
@@ -62,24 +65,24 @@ impl Link {
             target: self.target.clone(),
             known_hosts: self.known_hosts.clone(),
             state: Mutex::new(State {
-                connection: None,
+                connection: Weak::new(),
                 answers,
             }),
         }
     }
 
     /// The working connection, or a new one. Only one caller signs in; the
-    /// others wait for the result.
+    /// others wait for the result. It closes when nobody holds it any more.
     pub async fn connection(&self, prompt: Arc<dyn Prompt>) -> Result<Arc<Connection>, Error> {
         let mut state = self.state.lock().await;
-        if let Some(connection) = &state.connection
+        if let Some(connection) = state.connection.upgrade()
             && !connection.is_closed()
         {
-            return Ok(connection.clone());
+            return Ok(connection);
         }
-        state.connection = None;
-        let connection = self.connect(prompt, &mut state.answers).await?;
-        Ok(state.connection.insert(Arc::new(connection)).clone())
+        let connection = Arc::new(self.connect(prompt, &mut state.answers).await?);
+        state.connection = Arc::downgrade(&connection);
+        Ok(connection)
     }
 
     async fn connect(
@@ -151,7 +154,10 @@ impl Link {
             sign_in(&mut session, hop, key_file, is_last, &prompt, answers).await?;
             hops.push(session);
         }
-        Ok(Connection { hops })
+        Ok(Connection {
+            hops,
+            had_a_shell: AtomicBool::new(false),
+        })
     }
 }
 
@@ -180,6 +186,7 @@ async fn dial(host: &str, port: u16) -> Result<TcpStream, Error> {
 pub struct Connection {
     /// The last one is the host itself. Dropping one ends the ones after it.
     hops: Vec<Handle<Client>>,
+    had_a_shell: AtomicBool,
 }
 
 impl Connection {
@@ -192,6 +199,11 @@ impl Connection {
             Some(host) => host.channel_open_session().await,
             None => Err(russh::Error::Disconnect),
         }
+    }
+
+    /// True for the first shell that asks.
+    pub(crate) fn is_first_shell(&self) -> bool {
+        !self.had_a_shell.swap(true, Ordering::Relaxed)
     }
 }
 

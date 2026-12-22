@@ -27,9 +27,10 @@ function start(name, args, env) {
   return program;
 }
 
-async function startServer(port, password) {
+async function startServer(port, password, shells = "all") {
   const program = start("harborterm-test-ssh-server", [String(port)], {
     HARBORTERM_SSH_PASSWORD: password,
+    HARBORTERM_SSH_SHELLS: shells,
   });
   let output = "";
   for await (const part of program.stdout) {
@@ -45,6 +46,10 @@ async function stop({ program }) {
   program.kill();
   await over;
 }
+
+const terminalRows = `(document.querySelector(".tab.visible .pane.active .xterm-rows")?.children ?? [])`;
+const terminalText = `[...${terminalRows}]
+  .map((row) => row.textContent.replaceAll("\\u00a0", " ").trimEnd()).join("\\n").trimEnd()`;
 
 /** Speaks the protocol of the browser tools. */
 class Page {
@@ -130,9 +135,7 @@ class Page {
 
   /** What the terminal in use shows. */
   shows(text, seconds) {
-    const rows = `(document.querySelector(".tab.visible .pane.active .xterm-rows")?.children ?? [])`;
-    const lines = `[...${rows}].map((row) => row.textContent.replaceAll("\\u00a0", " ")).join("\\n")`;
-    return this.until(text, `${lines}.includes(${JSON.stringify(text)})`, seconds);
+    return this.until(text, `${terminalText}.includes(${JSON.stringify(text)})`, seconds);
   }
 
   type(text) {
@@ -225,6 +228,16 @@ try {
     );
   const firstHostIs = (name) =>
     page.until(name, `document.querySelector("aside .name")?.innerText === "${name}"`);
+
+  const openTab = async (server) => {
+    await page.press("t", { ctrl: true, shift: true });
+    await page.sees("Connect to a host");
+    await page.line(`tester@127.0.0.1:${server.port}`);
+    await page.sees(server.fingerprint);
+    await page.click("Trust this host");
+    await page.sees("Sign in to 127.0.0.1");
+    await page.line("right");
+  };
 
   await check("a new host shows its key and asks for the password", async () => {
     await page.sees("Connect to a host");
@@ -325,14 +338,43 @@ try {
     await panes(2);
   });
 
+  await check("opening again starts with an empty terminal and a new sign-in", async () => {
+    const gateway = await startServer(0, "right", "first");
+    await openTab(gateway);
+    await page.shows("Welcome to the test host");
+    await page.line("hostname");
+    await page.shows("internal-test-host");
+    await page.line("exit 1");
+    await page.sees("ended with code 1");
+    await page.click("Open again");
+    const start = JSON.stringify("Welcome to the test host\n$");
+    await page.until("only the new text", `${terminalText} === ${start}`);
+    await noQuestion();
+    await page.line("hostname");
+    await page.shows("internal-test-host");
+    await page.click("Close 127.0.0.1", ".tab.current");
+    await stop(gateway);
+  });
+
+  await check("a host that ends every session gets the blame", async () => {
+    const gateway = await startServer(0, "right", "none");
+    await openTab(gateway);
+    await page.sees("The host ended the session before you typed anything (code 1)");
+    await page.shows("Your access has run out");
+    await page.picture("6-refused");
+    await page.click("Close 127.0.0.1", ".tab.current");
+    await stop(gateway);
+    await panes(2);
+  });
+
   await check("a lost connection comes back, but not to a stranger", async () => {
     await stop(server);
     await page.sees("The connection got lost");
-    await page.picture("6-lost");
+    await page.picture("7-lost");
     server = await startServer(port, "right");
     await page.sees("has changed", 40);
     await page.sees(server.fingerprint);
-    await page.picture("7-changed-key");
+    await page.picture("8-changed-key");
     const isOff = `[...document.querySelectorAll("button")]
       .find((one) => one.innerText === "Replace the old key").disabled`;
     if (!(await page.read(isOff))) throw new Error("one click is enough to accept the key");
@@ -340,6 +382,18 @@ try {
     await page.click("Replace the old key");
     const troubles = `document.querySelectorAll(".tab.visible .status, .tab.visible .cover")`;
     await page.until("both panes are back", `${troubles}.length === 0`, 40);
+    // Either pane can be the one that has asked.
+    await page.press("ArrowLeft", { ctrl: true, shift: true });
+    await page.until(
+      "the keyboard in the left pane",
+      `document.querySelector(".tab.visible .pane").contains(document.activeElement)`,
+    );
+    // The search has left this pane further up. A key press goes to the end.
+    await page.line("hostname");
+    await page.until(
+      "the new text below the old one",
+      `/line 100000\\n\\$[^]*\\nWelcome to the test host\\n\\$ hostname\\n/.test(${terminalText})`,
+    );
   });
 
   await check("a host can be saved, opened and changed", async () => {
@@ -350,7 +404,7 @@ try {
     await page.fill("name", "test host");
     await page.fill("group", "Tests");
     await page.click("More options", "dialog");
-    await page.picture("8-add-a-host");
+    await page.picture("9-add-a-host");
     await page.click("Save and open", "dialog");
     await tabIs("test host");
     await page.shows("Welcome to the test host");
@@ -362,7 +416,7 @@ try {
     await page.fill("name", "web-01");
     await page.click("Save");
     await firstHostIs("web-01");
-    await page.picture("9-hosts");
+    await page.picture("10-hosts");
   });
 
   await check("a page that loads again keeps the hosts", async () => {
@@ -399,6 +453,8 @@ try {
   await check("a host can be deleted", async () => {
     await page.click("Hosts", "nav");
     await openFirstHost();
+    // This moves the buttons down.
+    await page.sees("Connects directly");
     await page.click("Delete");
     await page.click("Yes, delete web-01");
     await page.sees("No saved hosts");
