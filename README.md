@@ -1,16 +1,16 @@
 # HarborTerm
 
-HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which you switch on only when a host needs it.
+HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which comes on only when a host needs it.
 
 > **Status: planning.** There is nothing to download yet. The [build plan](docs/plan.md) shows what gets built first.
 
-![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to a company network when a host asks for it.](docs/images/system-map.png)
+![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](docs/images/system-map.png)
 
 ## What it will do
 
 - **SSH in tabs and splits**, with keys, known hosts, jump hosts and automatic reconnect.
 - **SFTP in the same window**, with two panes, a transfer queue and resume after a drop.
-- **A VPN that is optional.** SSH and SFTP work with no VPN at all. A host that needs one brings it up by itself.
+- **A VPN that is optional.** SSH and SFTP work with no VPN at all. The app works out by itself which hosts are behind one, so there is no route to choose.
 - **No administrator rights.** VPN traffic stays inside the app, so Windows needs no driver and no extra network adapter.
 - **The VPN for other programs too**, through a SOCKS5 proxy or a forwarded port on 127.0.0.1.
 
@@ -21,6 +21,10 @@ Windows and macOS come first, then Android and iOS.
 | Terminal with the VPN off | Direct and VPN hosts side by side |
 | --- | --- |
 | ![Three terminal panes on hosts that connect directly](docs/wireframes/1-terminal-vpn-off.png) | ![Two hosts through the VPN and one direct host in the same window](docs/wireframes/3-terminal-vpn-on.png) |
+
+| Adding a host takes one address | The one time it asks about a VPN |
+| --- | --- |
+| ![A small window with one address field. A line under it says that the host goes through the Office VPN](docs/wireframes/10-add-a-host.png) | ![A host that does not answer, with a choice between two VPNs and another direct try](docs/wireframes/11-host-that-does-not-answer.png) |
 
 The other screens are in [docs/wireframes](docs/wireframes).
 

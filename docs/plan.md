@@ -1,6 +1,6 @@
 # HarborTerm build plan
 
-HarborTerm is one app for SSH tabs, SFTP and, when you need it, the VPN. SSH and SFTP work with no VPN at all; only the hosts you tie to a VPN use it. The app needs no administrator rights on Windows, because VPN traffic stays inside the app and never touches a Windows network adapter.
+HarborTerm is one app for SSH tabs, SFTP and, when you need it, the VPN. SSH and SFTP work with no VPN at all. The app works out by itself which hosts are behind a VPN, so there is no route to choose. It needs no administrator rights on Windows, because VPN traffic stays inside the app and never touches a Windows network adapter.
 
 - **VPN, optional:** OpenConnect's library runs inside the app. It speaks Cisco AnyConnect, GlobalProtect, Fortinet, Pulse, Juniper, F5 and Array ([protocols](https://www.infradead.org/openconnect/protocols.html)).
 - **App:** Tauri 2 with a Rust core, so the same code moves to Android and iOS after the desktop version.
@@ -8,7 +8,7 @@ HarborTerm is one app for SSH tabs, SFTP and, when you need it, the VPN. SSH and
 - **License:** Apache 2.0.
 - **Biggest risk:** sign-in to a real VPN gateway is not tested yet. Milestone M1 settles that before the full screens are built.
 
-![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to a company network when a host asks for it.](images/system-map.png)
+![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](images/system-map.png)
 
 ## Screens
 
@@ -17,11 +17,13 @@ The app is one window: tabs across the top, and a narrow menu for Terminal, File
 | Screen | What it settles |
 | --- | --- |
 | [Terminal, VPN off](wireframes/1-terminal-vpn-off.png) | Tabs and splits work with no VPN. Hosts that need one carry a small VPN tag |
+| [Add a host](wireframes/10-add-a-host.png) | One address is enough. A line under it says which way the host opens, and why |
 | [Opening a host that needs the VPN](wireframes/2-host-that-needs-the-vpn.png) | The app asks only for the missing step, such as a one-time code. Your other tabs keep working |
+| [A host that does not answer](wireframes/11-host-that-does-not-answer.png) | The only time the app asks about a VPN, once per host |
 | [Terminal, VPN on](wireframes/3-terminal-vpn-on.png) | Direct and VPN hosts sit side by side. The button at the top right shows the time left |
 | [Files over SFTP](wireframes/4-files-over-sftp.png) | Two panes over the same SSH connection, and a queue that resumes after a drop |
-| [Host editor](wireframes/5-host-editor.png) | Each host has one route: direct, through a VPN or through another host |
-| [VPN panel](wireframes/6-vpn-panel.png) | Keep-alive options, the hosts tied to the VPN, SOCKS5 and port forwards |
+| [Host editor](wireframes/5-host-editor.png) | Shows the route the app picked. A fixed route and a jump host sit under Advanced |
+| [VPN panel](wireframes/6-vpn-panel.png) | The networks behind the VPN, keep-alive options, SOCKS5 and port forwards |
 | Phones: [hosts](wireframes/7-android-hosts.png), [terminal](wireframes/8-android-terminal.png), [back after a break](wireframes/9-iphone-back-after-a-break.png) | A key bar for Esc, Ctrl and the arrows, and a quick return after iOS pauses the app |
 
 ## VPN without administrator rights
@@ -53,7 +55,7 @@ The patch is one place in [OpenConnect's Windows tunnel code](https://gitlab.com
 
 ## Architecture
 
-Every SSH and SFTP connection is opened by one part, the dialer. It goes straight to the server by default, and takes a VPN, a jump host or a proxy only when that host asks for it. With the VPN off, the whole VPN part of the drawing is idle and everything else works as usual.
+Every SSH and SFTP connection is opened by one part, the dialer. It goes straight to the server by default, and takes a VPN only when the server is behind one. [How the route is picked](#how-the-route-is-picked) explains how it knows. With the VPN off, the whole VPN part of the drawing is idle and everything else works as usual.
 
 ```mermaid
 flowchart TB
@@ -79,7 +81,7 @@ flowchart TB
   PX --> D
   SUP --> OC
   D -->|direct, the default| PUB["Servers you reach directly"]
-  D -->|only hosts tied to a VPN| NET
+  D -->|only hosts behind a VPN| NET
   NET -->|IP packets| OC
   OC -->|port 443| GW["VPN gateway"]
   GW --> SRV["Internal servers"]
@@ -107,7 +109,7 @@ HarborTerm is released under Apache 2.0. OpenConnect is [LGPL 2.1](https://www.i
 
 ### Opening a host
 
-A host opens with one click, with or without a VPN. Most hosts connect directly. If you tied the host to a VPN and that VPN is down, the app connects it first and stops only when the gateway wants something from you.
+A host opens with one click, with or without a VPN. Most hosts connect directly. If the host is behind a VPN that is off, the app connects the VPN first and stops only when the gateway wants something from you.
 
 ```mermaid
 sequenceDiagram
@@ -117,11 +119,11 @@ sequenceDiagram
   participant GW as VPN gateway
   participant Srv as Server
   You->>Tab: Open a host
-  alt No VPN on this host, the default
+  alt Host is not behind a VPN
     Tab->>Srv: SSH directly
-  else Host is tied to a VPN
-    Tab->>Sup: Is this VPN up?
-    opt VPN is down
+  else Host is behind a VPN
+    Tab->>Sup: Is this VPN on?
+    opt VPN is off and there is no direct answer
       Sup->>GW: Sign in over port 443
       GW-->>You: Only the missing step, such as a one-time code
       You->>GW: Answer it
@@ -132,6 +134,30 @@ sequenceDiagram
   end
   Srv-->>You: Shell is open
 ```
+
+### How the route is picked
+
+You add a host by its address and nothing else. Whether an address is behind a VPN depends on the network, not on the host, so the list is kept once, in the VPN profile. Every host uses it, also the ones you add later. [Windows](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/vpn/vpn-auto-trigger-profile) and [Apple](https://developer.apple.com/documentation/networkextension/neevaluateconnectionruleaction/connectifneeded) have the same kind of rule: a host name in the VPN's settings starts the VPN.
+
+```mermaid
+flowchart TB
+  O["Open a host"] --> N{{"Is the address behind a VPN?"}}
+  N -->|no| D["Connect directly"]
+  N -->|yes| V{{"Is that VPN already on?"}}
+  V -->|no| S{{"Does the host answer directly, with its saved key?"}}
+  V -->|yes| T["Go through the VPN"]
+  S -->|yes, you are in the office| D
+  S -->|no| C["Connect the VPN"]
+  C --> T
+  D -->|no answer| Q["Ask once which VPN to try, then remember it"]
+```
+
+- **The list:** the networks and names behind a VPN. The gateway can send them at sign-in, and [OpenConnect already reads them](https://gitlab.com/openconnect/openconnect/-/blob/master/cstp.c). You can add your own.
+- **In the office:** while the VPN is off, the app first tries the direct way for about one second. It goes that way only if the server shows its saved host key, and no password is sent before that. It remembers the result until the computer changes networks.
+- **New hosts:** with no saved key to compare, a host in a VPN's network goes through the VPN, unless another host already showed that you are in the office.
+- **Names:** on the way through the VPN, a name is looked up on the company's DNS server, inside the tunnel.
+- **When the app cannot know:** some gateways send no list. If a host then does not answer, the app asks once which VPN to try, and adds the address to that VPN's list when it works.
+- **By hand:** Advanced can fix a host to one route, for the rare case that two networks use the same addresses. The jump host is a separate setting and works together with a VPN.
 
 ### Keeping the VPN alive
 
@@ -186,10 +212,10 @@ If only the Windows library gives trouble in M1, OpenConnect can run inside WSL.
 | Milestone | What gets built | Done when |
 | --- | --- | --- |
 | M0 Foundation | Repository, pinned tools, CI, an empty app window | The same commit runs on Windows and on a Mac |
-| M1 VPN proof | Patched OpenConnect, in-app network stack, a small command-line tester | An internal host answers SSH from a standard user account, first behind a test gateway, then behind a real one |
+| M1 VPN proof | Patched OpenConnect, in-app network stack, a small command-line tester that also prints the networks and names a gateway sends | An internal host answers SSH from a standard user account, first behind a test gateway, then behind a real one |
 | M2 SSH tabs | Tabs, splits, keys, known hosts, jump hosts, reconnect, all without a VPN | A normal day of SSH work fits in it |
 | M3 SFTP | Two-pane browser, transfer queue, resume | A large upload survives a cut connection and its checksum matches |
-| M4 VPN in the app | Profiles, SSO, one-time codes, keep-alive, tied hosts, SOCKS5 and forwards | The computer sleeps and wakes, and an open SSH tab carries on |
+| M4 VPN in the app | Profiles, SSO, one-time codes, keep-alive, automatic routes, SOCKS5 and forwards | The computer sleeps and wakes, and an open SSH tab carries on |
 | M5 Desktop MVP | Settings, theme, Windows installer, macOS app, updates | It installs on Windows with no administrator prompt |
 | M6 Android | Same core, touch key bar, background service | A session through the VPN stays up with the screen off |
 | M7 iOS | Same core, quick resume | You return from another app to a working shell |
@@ -251,7 +277,7 @@ The folders below are the target. They appear as the milestones need them.
 
 ```text
 apps/desktop/          Tauri app and screens, later also Android and iOS
-crates/core/           sessions, profiles, events
+crates/core/           sessions, profiles, routes, events
 crates/ssh/            SSH, SFTP, keys, known hosts
 crates/vpn/            OpenConnect bridge and VPN supervisor
 crates/netstack/       in-app TCP/IP and VPN DNS
@@ -268,6 +294,7 @@ The gateway is the one risk that can change the plan, which is why M1 comes so e
 | Risk | What it would mean | Our answer |
 | --- | --- | --- |
 | A gateway refuses OpenConnect | No VPN inside the app for that gateway | Test it in M1. SSH and SFTP do not depend on it, so the app still works on top of the company's own VPN client |
+| The app picks the wrong route | A sign-in could reach a stranger's server that has the same address | The saved host key must match before any password is sent, and Advanced can fix the route |
 | Company policy | A second VPN client may not be allowed, even if it works | Ask the IT team before the first sign-in with a company account |
 | The compiler route without Microsoft's tools breaks Tauri | No Windows builds without administrator rights | Prove it in M0. Fall back to cargo-xwin or GitHub Actions |
 | iOS pauses apps in the background | The system [may close a paused app's connections](https://developer.apple.com/library/archive/technotes/tn2277/_index.html) | Reconnect on return and reattach `tmux` |
