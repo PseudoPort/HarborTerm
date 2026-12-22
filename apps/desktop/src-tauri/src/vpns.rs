@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use harborterm_core::VpnScope;
+use harborterm_core::{Route, VpnScope, pick_route};
 use harborterm_ssh::KnownHosts;
 use harborterm_store::{Store, VpnProfile, keychain};
 use harborterm_vpn::{Connection, Error, Gateway, Library, Options, Report, Stack, Vpn, connect};
@@ -191,7 +191,9 @@ impl Vpns {
     /// The person has found out that this host is behind the VPN.
     pub(crate) fn add_host(&self, id: i64, host: &str) {
         let added = self.store.change_vpn(id, |profile| {
-            if !profile.added.iter().any(|known| known == host) {
+            // The sign-in may have told us already.
+            let id = profile.id.unwrap_or_default();
+            if pick_route(host, &[(id, profile.scope())]) == Route::Direct {
                 profile.added.push(host.to_owned());
             }
         });

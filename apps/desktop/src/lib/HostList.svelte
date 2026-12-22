@@ -2,6 +2,7 @@
   import type { Host } from "./api";
   import Icon from "./Icon.svelte";
   import { hint } from "./shortcuts";
+  import { vpns } from "./vpns.svelte";
 
   let {
     hosts,
@@ -69,6 +70,7 @@
       {#if name || groups.length > 1}<h2>{name || "My servers"}</h2>{/if}
       <ul>
         {#each members as host (host.id)}
+          {const vpn = $derived(vpns.behind.get(host.id ?? 0))}
           <li>
             <button
               type="button"
@@ -83,6 +85,11 @@
                 aria-label={connected.has(host.id) ? "Connected" : "Not connected"}
               ></span>
               <span class="name">{host.name}</span>
+              {#if vpn !== undefined}
+                <span class={["tag", { on: vpns.isOn(vpn) }]} title="Behind {vpns.name(vpn)}">
+                  VPN
+                </span>
+              {/if}
               <span class="address mono">{host.address}</span>
             </button>
           </li>
@@ -148,7 +155,7 @@
 
   .host {
     display: grid;
-    grid-template-columns: 10px minmax(0, 1fr);
+    grid-template-columns: 10px minmax(0, 1fr) auto;
     align-items: center;
     column-gap: 10px;
     width: 100%;
@@ -168,8 +175,20 @@
     background: var(--paper);
   }
 
+  .dot,
+  .tag {
+    grid-row: 1 / span 2;
+  }
+
+  .tag {
+    grid-column: 3;
+  }
+
+  .address {
+    grid-area: 2 / 2;
+  }
+
   .dot {
-    grid-row: span 2;
     width: 9px;
     height: 9px;
     border: 1.5px solid var(--ink-soft);

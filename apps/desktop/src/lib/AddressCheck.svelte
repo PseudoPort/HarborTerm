@@ -1,6 +1,7 @@
 <script lang="ts">
   import { previewAddress, type AddressPreview, type Hop } from "./api";
   import Icon from "./Icon.svelte";
+  import { vpns } from "./vpns.svelte";
 
   let {
     value = $bindable(),
@@ -14,6 +15,8 @@
   let latest = 0;
 
   $effect(() => {
+    // Another list of VPNs can change the way.
+    void vpns.list;
     void check(value);
   });
 
@@ -68,7 +71,7 @@
         <Icon name={preview.route.kind === "vpn" ? "vpn" : "direct"} />
         <div>
           {#if preview.route.kind === "vpn"}
-            <strong>Goes through the {preview.route.name} VPN</strong>
+            <strong>Goes through the {vpns.name(preview.route.id)} VPN</strong>
             <span>{preview.route.reason.value} is behind it.</span>
           {:else if preview.address.jumpHosts.length > 0}
             <strong>Connects through a jump host</strong>

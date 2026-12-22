@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::trust::known_first;
-use crate::{BoxFuture, Error, KnownHosts, Prompt};
+use crate::{BoxFuture, Error, KnownHosts, Prompt, Step};
 
 /// How long a host may take to answer.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
@@ -45,6 +45,8 @@ pub struct Line {
     pub stream: Box<dyn Stream>,
     /// The line takes care of drops itself. Silence then means nothing.
     pub is_patient: bool,
+    /// The last step of the way. Everybody who shares the line hears it.
+    pub way: Step,
 }
 
 pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -67,6 +69,7 @@ pub async fn dial_directly(host: &str, port: u16, patience: Duration) -> Result<
     Ok(Line {
         stream: Box::new(stream),
         is_patient: false,
+        way: Step::Direct,
     })
 }
 

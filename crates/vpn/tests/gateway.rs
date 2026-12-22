@@ -454,6 +454,31 @@ async fn a_drop_heals_by_itself_and_an_ended_session_asks_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_certificate_is_a_question_for_the_person() {
+    let Some(library) = library() else { return };
+    let gateway = TestGateway::start(0, rules()).await.unwrap();
+    let port = gateway.port();
+    let cable = Cable::to(port).await.unwrap();
+    let vpn = Vpn::new(OPTIONS);
+    let first = sign_in(&library, &gateway, cable.port(), &RIGHT).1;
+    vpn.connect(|| first).await.unwrap();
+
+    cable.pull();
+    drop(gateway);
+    let gateway = TestGateway::start(port, rules()).await.unwrap();
+    cable.plug_in();
+    let waiting = report(&vpn, "warning", |report| report.problem.is_some()).await;
+    // The right gateway may still come back.
+    assert_eq!(waiting.state, State::Reconnecting);
+    assert!(waiting.session.is_some());
+
+    let second = sign_in(&library, &gateway, cable.port(), &RIGHT).1;
+    vpn.renew(|| second).await.unwrap();
+    let on = report(&vpn, "session", |report| report.state == State::Connected).await;
+    assert_eq!(on.problem, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_drop_ends_it_when_the_person_wants_that() {
     let Some(library) = library() else { return };
     let gateway = TestGateway::start(0, rules()).await.unwrap();

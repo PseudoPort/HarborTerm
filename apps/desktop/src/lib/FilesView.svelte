@@ -6,6 +6,7 @@
   import Icon from "./Icon.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import TransferList from "./TransferList.svelte";
+  import WayCard from "./WayCard.svelte";
 
   let { tab, visible }: { tab: FilesTab; visible: boolean } = $props();
 
@@ -40,11 +41,17 @@
       tab.show(event.transfer);
       // It needs no sign-in any more, or has given up on it.
       if (["running", "retrying", "failed"].includes(event.transfer.state.kind)) {
-        tab.question = null;
+        settle();
       }
-    }
-    else if (event.kind === "transferGone") tab.remove(event.id);
+    } else if (event.kind === "transferGone") tab.remove(event.id);
+    else if (event.kind === "step") tab.step = event.step;
     else if (event.kind !== "notice") tab.question = event;
+  }
+
+  /** The sign-in is over, one way or the other. */
+  function settle() {
+    tab.question = null;
+    if (tab.step?.kind === "waitForVpn") tab.step = null;
   }
 
   function answer(answer: api.Answer | null) {
@@ -57,7 +64,7 @@
     try {
       return await api.listRemote(id, path);
     } finally {
-      tab.question = null;
+      settle();
     }
   }
 
@@ -134,6 +141,14 @@
     {#key tab.question.question}
       <QuestionCard question={tab.question} focus={visible} onanswer={answer} />
     {/key}
+  {:else if tab.step?.kind === "waitForVpn"}
+    <WayCard
+      host={tab.host}
+      vpn={tab.step.vpn}
+      triedDirectly={tab.step.triedDirectly}
+      goal="Open the files"
+      focus={visible}
+    />
   {/if}
 </div>
 

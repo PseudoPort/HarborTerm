@@ -1,6 +1,6 @@
-import type { Host, Question, Transfer } from "./api";
+import type { Host, Question, Step, Transfer } from "./api";
 import { clock } from "./clock.svelte";
-import { newTabId } from "./tabs.svelte";
+import { newTabId, vpnOf } from "./tabs.svelte";
 
 /** The speed is an average of this many milliseconds. */
 const WINDOW = 3000;
@@ -10,6 +10,8 @@ export class FilesTab {
   readonly id = newTabId();
   readonly host: Host;
   question = $state<Question | null>(null);
+  step = $state<Step | null>(null);
+  vpn = $derived.by(() => vpnOf(this.host, this.step));
   transfers = $state<Transfer[]>([]);
   /** Goes up when something new has arrived there. */
   arrived = $state({ upload: 0, download: 0 });

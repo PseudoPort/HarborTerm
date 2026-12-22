@@ -21,7 +21,7 @@ export type RouteReason =
 
 export type Route =
   | { kind: "direct" }
-  | { kind: "vpn"; name: string; reason: RouteReason };
+  | { kind: "vpn"; id: number; reason: RouteReason };
 
 export interface AddressPreview {
   address: HostAddress;
@@ -40,7 +40,11 @@ export interface Host {
   command: string;
   /** Seconds. 0 sends no signs of life. */
   keepAlive: number;
+  way: Way;
 }
+
+/** How to reach a host. By default, its address decides. */
+export type Way = { kind: "automatic" } | { kind: "direct" } | { kind: "vpn"; vpn: number };
 
 export interface Size {
   columns: number;
@@ -76,16 +80,27 @@ export interface Form {
 
 export type Question =
   | { kind: "hostKey"; question: number; key: HostKey }
-  | { kind: "form"; question: number; form: Form; remembered: boolean };
+  | { kind: "form"; question: number; form: Form; remembered: boolean }
+  | { kind: "unanswered"; question: number; unanswered: { host: string; problem: string } };
+
+/** Where a connection is on its way to the host. */
+export type Step =
+  | { kind: "tryDirectly"; vpn: number }
+  | { kind: "waitForVpn"; vpn: number; triedDirectly: boolean }
+  | { kind: "direct" }
+  | { kind: "through"; vpn: number };
 
 export type ShellEvent =
   | { kind: "status"; status: Status }
+  | { kind: "step"; step: Step }
   | { kind: "notice"; text: string }
   | Question;
 
 export interface Answer {
-  values: string[];
-  remember: boolean;
+  values?: string[];
+  remember?: boolean;
+  /** Only for a host that does not answer. */
+  way?: { kind: "vpn"; vpn: number } | { kind: "directlyAgain" };
 }
 
 export interface Folder {
@@ -139,8 +154,108 @@ export type TransferState =
 export type FilesEvent =
   | { kind: "transfer"; transfer: Transfer }
   | { kind: "transferGone"; id: number }
+  | { kind: "step"; step: Step }
   | { kind: "notice"; text: string }
   | Question;
+
+export type Protocol =
+  | "anyConnect"
+  | "globalProtect"
+  | "fortinet"
+  | "pulse"
+  | "juniper"
+  | "f5"
+  | "array";
+
+/** Networks such as 10.0.0.0/8, and names such as corp.example. */
+export interface Scope {
+  networks: string[];
+  excluded: string[];
+  domains: string[];
+}
+
+export interface Forward {
+  port: number;
+  host: string;
+  hostPort: number;
+}
+
+/** A VPN as the person fills it in, and what the app has learned about it. */
+export interface VpnProfile {
+  /** Missing until it is saved. */
+  id: number | null;
+  name: string;
+  gateway: string;
+  protocol: Protocol;
+  user: string;
+  group: string;
+  certificate: string;
+  added: string[];
+  learned: Scope;
+  reconnect: boolean;
+  stayActive: boolean;
+  warn: boolean;
+  atStart: boolean;
+  socks: boolean;
+  socksPort: number;
+  forwards: Forward[];
+}
+
+/** What a VPN is doing now. All times are in seconds since 1970. */
+export interface VpnReport {
+  state: "off" | "signingIn" | "connected" | "reconnecting" | "needsSignIn";
+  /** It signs in again while the old session still works. */
+  renewing: boolean;
+  problem: string | null;
+  session: { since: number; until: number | null; addresses: string[] } | null;
+  log: VpnLogEntry[];
+}
+
+export type VpnLogEntry = { time: number } & (
+  | { kind: "signedIn" }
+  | { kind: "back"; cause: "sleep" | "network" | "unknown"; seconds: number; streams: number }
+  | { kind: "ended"; problem: string }
+  | { kind: "disconnected" }
+);
+
+export type VpnQuestion =
+  | {
+      kind: "certificate";
+      question: number;
+      host: string;
+      fingerprint: string;
+      problem: string;
+      hasChanged: boolean;
+    }
+  | {
+      kind: "signIn";
+      question: number;
+      message: string | null;
+      problem: string | null;
+      fields: VpnField[];
+      /** False for a code that works only once. */
+      canRemember: boolean;
+      remembered: boolean;
+    };
+
+export interface VpnField {
+  label: string;
+  hidden: boolean;
+  /** Not empty means that the person picks one of these. */
+  choices: { name: string; label: string }[];
+  value: string;
+}
+
+export type VpnEvent =
+  | {
+      kind: "vpn";
+      vpn: number;
+      report: VpnReport;
+      question: VpnQuestion | null;
+      ports: { port: number; problem: string | null }[];
+    }
+  /** The app has learned something, so the list is out of date. */
+  | { kind: "changed" };
 
 // All of these reject with a sentence that can be shown as it is.
 
@@ -150,6 +265,11 @@ export function previewAddress(input: string): Promise<AddressPreview> {
 
 export function listHosts(): Promise<Host[]> {
   return invoke("list_hosts");
+}
+
+/** The hosts that are behind a VPN, with the number of the VPN. */
+export function hostsBehindVpns(): Promise<[host: number, vpn: number][]> {
+  return invoke("hosts_behind_vpns");
 }
 
 export function saveHost(host: Host): Promise<Host> {
@@ -258,4 +378,35 @@ export function cancelTransfer(files: number, transfer: number): Promise<void> {
 
 export function clearTransfers(files: number): Promise<void> {
   return invoke("clear_transfers", { files });
+}
+
+export function listVpns(): Promise<VpnProfile[]> {
+  return invoke("list_vpns");
+}
+
+export function saveVpn(vpn: VpnProfile): Promise<VpnProfile> {
+  return invoke("save_vpn", { vpn });
+}
+
+export function deleteVpn(id: number): Promise<void> {
+  return invoke("delete_vpn", { id });
+}
+
+/** Tells about every VPN at once, and then about every change. */
+export function watchVpns(receive: (event: VpnEvent) => void): Promise<void> {
+  return invoke("watch_vpns", { events: new Channel(receive) });
+}
+
+/** `again` signs in although the VPN is on. The old session works until then. */
+export function connectVpn(id: number, again = false): Promise<void> {
+  return invoke("connect_vpn", { id, again });
+}
+
+/** Also stops a sign-in. */
+export function disconnectVpn(id: number): Promise<void> {
+  return invoke("disconnect_vpn", { id });
+}
+
+export function answerVpn(id: number, question: number, answer: Answer | null): Promise<void> {
+  return invoke("answer_vpn", { id, question, answer });
 }

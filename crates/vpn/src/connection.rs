@@ -95,7 +95,7 @@ async fn follow(mut line: watch::Receiver<Line>, stack: Stack) {
     while line.changed().await.is_ok() {
         match *line.borrow_and_update() {
             Line::Up => stack.resume(),
-            Line::Down => stack.pause(),
+            Line::Down | Line::Suspicious => stack.pause(),
         }
     }
 }

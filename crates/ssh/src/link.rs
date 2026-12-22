@@ -13,7 +13,7 @@ use tokio::sync::{Mutex, Notify};
 use crate::dial::PATIENCE;
 use crate::sign_in::{Answers, sign_in};
 use crate::trust::known_first;
-use crate::{Call, Cause, Dialer, Error, HostKey, KnownHosts, Prompt};
+use crate::{Call, Cause, Dialer, Error, HostKey, KnownHosts, Prompt, Step};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -83,6 +83,7 @@ impl Link {
         if let Some(connection) = state.connection.upgrade()
             && !connection.is_closed()
         {
+            prompt.step(connection.way);
             return Ok(connection);
         }
         let connection = Arc::new(self.connect(prompt, cause, &mut state.answers).await?);
@@ -113,6 +114,7 @@ impl Link {
             prompt: &prompt,
         });
         let line = line.await?;
+        prompt.step(line.way);
         let mut stream = Some(line.stream);
         let mut hops: Vec<Handle<Client>> = Vec::new();
         for hop in address.jump_hosts.iter().chain(once(&last)) {
@@ -175,6 +177,7 @@ impl Link {
         }
         Ok(Connection {
             hops,
+            way: line.way,
             had_a_shell: AtomicBool::new(false),
         })
     }
@@ -184,6 +187,7 @@ impl Link {
 pub struct Connection {
     /// The last one is the host itself. Dropping one ends the ones after it.
     hops: Vec<Handle<Client>>,
+    way: Step,
     had_a_shell: AtomicBool,
 }
 

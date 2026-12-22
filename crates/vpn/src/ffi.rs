@@ -510,7 +510,17 @@ unsafe extern "C" fn on_certificate(context: *mut c_void, problem: *const c_char
             fingerprint: text((library.functions.get_peer_cert_hash)(info)).unwrap_or_default(),
             problem: text(problem).unwrap_or_default(),
         };
-        (*context).prompt.accept_certificate(&certificate)
+        let accepted = (*context).prompt.accept_certificate(&certificate);
+        if !accepted {
+            (*context).line.send_if_modified(|line| {
+                let is_new = *line == Line::Down;
+                if is_new {
+                    *line = Line::Suspicious;
+                }
+                is_new
+            });
+        }
+        accepted
     };
     if accepted { 0 } else { -1 }
 }

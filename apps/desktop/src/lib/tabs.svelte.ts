@@ -1,9 +1,16 @@
-import type { Host, Question, Size, Status } from "./api";
+import type { Host, Question, Size, Status, Step } from "./api";
+import { vpns } from "./vpns.svelte";
 
 let lastId = 0;
 
 export function newTabId(): number {
   return ++lastId;
+}
+
+/** The VPN that leads to this host, as far as we know. */
+export function vpnOf(host: Host, step: Step | null): number | null {
+  if (step) return step.kind === "direct" ? null : step.vpn;
+  return vpns.behind.get(host.id ?? 0) ?? null;
 }
 
 /** What the rest of the app can ask of a terminal. */
@@ -18,6 +25,9 @@ export class Pane {
   readonly host: Host;
   status = $state<Status>({ kind: "connecting" });
   question = $state<Question | null>(null);
+  /** The last one that the app has told us about. */
+  step = $state<Step | null>(null);
+  vpn = $derived.by(() => vpnOf(this.host, this.step));
   size = $state<Size | null>(null);
   /** When the status last changed. */
   since = $state(Date.now());

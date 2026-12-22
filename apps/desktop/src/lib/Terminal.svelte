@@ -11,6 +11,8 @@
   import QuestionCard from "./QuestionCard.svelte";
   import { actionOf, isMac } from "./shortcuts";
   import type { Pane } from "./tabs.svelte";
+  import { vpns } from "./vpns.svelte";
+  import WayCard from "./WayCard.svelte";
 
   let {
     pane,
@@ -60,6 +62,7 @@
     brightWhite: "#ffffff",
   };
 
+  let waitsForVpn = $derived(pane.status.kind === "connecting" && pane.step?.kind === "waitForVpn");
   let screen: HTMLDivElement;
   let searchInput = $state<HTMLInputElement>();
   let searching = $state(false);
@@ -112,7 +115,7 @@
   });
 
   $effect(() => {
-    if (active && visible && !pane.question) terminal.focus();
+    if (active && visible && !pane.question && !waitsForVpn) terminal.focus();
   });
 
   function open() {
@@ -139,6 +142,8 @@
       });
     } else if (message.kind === "status") {
       setStatus(message.status);
+    } else if (message.kind === "step") {
+      pane.step = message.step;
     } else if (message.kind === "notice") {
       terminal.write(message.text.replaceAll("\n", "\r\n"));
     } else {
@@ -158,6 +163,7 @@
     pane.status = status;
     pane.since = Date.now();
     pane.question = null;
+    if (status.kind === "connecting") pane.step = null;
     if (status.kind !== "connected") return;
     if (wasConnected) terminal.write(NORMAL_MODE);
     wasConnected = true;
@@ -267,7 +273,12 @@
 <div class={["pane", { active }]} onpointerdown={onactivate} onfocusin={onactivate}>
   <div class="bar">
     <strong>{pane.host.name}</strong>
-    <span>{pane.host.jumpHosts ? "through a jump host" : "direct"}</span>
+    {#if pane.vpn !== null}
+      <span class={["tag", { on: vpns.isOn(pane.vpn) }]}>VPN</span>
+      <span class="route">through {vpns.name(pane.vpn)}</span>
+    {:else}
+      <span class="route">{pane.host.jumpHosts ? "through a jump host" : "direct"}</span>
+    {/if}
     <button type="button" class="icon-button" title="Close" aria-label="Close" onclick={onclose}>
       <Icon name="close" size={16} />
     </button>
@@ -333,10 +344,20 @@
     {#key pane.question.question}
       <QuestionCard question={pane.question} focus={active} onanswer={answer} />
     {/key}
+  {:else if waitsForVpn && pane.step?.kind === "waitForVpn"}
+    <WayCard
+      host={pane.host}
+      vpn={pane.step.vpn}
+      triedDirectly={pane.step.triedDirectly}
+      goal="Open SSH to {pane.host.name}"
+      focus={active}
+    />
   {:else if pane.status.kind !== "connected"}
     <div class={["status", { bad: pane.status.kind === "failed" }]} role="status">
       {#if pane.status.kind === "connecting"}
-        <span>Connecting</span>
+        <span>
+          {pane.step?.kind === "tryDirectly" ? "Trying a direct connection" : "Connecting"}
+        </span>
       {:else if pane.status.kind === "waiting"}
         <span>
           {pane.status.problem}
@@ -360,6 +381,12 @@
         <span>{pane.status.problem}</span>
         <button type="button" class="button" onclick={reconnect}>Try again</button>
       {/if}
+    </div>
+  {:else if pane.step?.kind === "through" && vpns.report(pane.step.vpn).state === "reconnecting"}
+    <div class="status" role="status">
+      <span>
+        The {vpns.name(pane.step.vpn)} VPN connects again. This terminal waits and then goes on.
+      </span>
     </div>
   {/if}
 </div>
@@ -389,7 +416,17 @@
     background: var(--screen-bar);
   }
 
-  .bar span {
+  .bar .tag {
+    border-color: var(--screen-accent);
+    color: var(--screen-accent);
+  }
+
+  .bar .tag.on {
+    background: var(--screen-accent);
+    color: var(--screen);
+  }
+
+  .bar .route {
     flex: 1;
     overflow: hidden;
     color: var(--screen-ink-soft);

@@ -336,6 +336,16 @@ impl Prompt for Answers {
         let answer = self.questions.ask(self.number, what)?;
         let values: Vec<_> = answer.values.into_iter().map(Secret::new).collect();
         self.remember(form, &values);
+        {
+            // After a wrong password, nobody has to type the name again.
+            let learned = lock(&self.learned);
+            if let Some(user) = &learned.user {
+                self.profile.user.clone_from(user);
+            }
+            if let Some(group) = &learned.group {
+                self.profile.group.clone_from(group);
+            }
+        }
         if let Some(value) = password.and_then(|place| values.get(place)) {
             let keep = answer.remember.then(|| value.clone());
             // There is nothing to forget when nothing was saved.

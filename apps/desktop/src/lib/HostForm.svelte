@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import AddressCheck from "./AddressCheck.svelte";
-  import { deleteHost, saveHost, type Host } from "./api";
+  import { deleteHost, saveHost, type Host, type Way } from "./api";
+  import { vpns } from "./vpns.svelte";
 
   let {
     host,
@@ -23,7 +24,11 @@
   // svelte-ignore state_referenced_locally
   let draft = $state({ ...host });
   // svelte-ignore state_referenced_locally
-  let more = $state(Boolean(host.keyFile || host.jumpHosts || host.command));
+  let more = $state(
+    Boolean(host.keyFile || host.jumpHosts || host.command) || host.way.kind !== "automatic",
+  );
+  // svelte-ignore state_referenced_locally
+  let way = $state(host.way.kind === "vpn" ? String(host.way.vpn) : host.way.kind);
   let problem = $state("");
   let saved = $state(false);
   let deleting = $state(false);
@@ -33,12 +38,17 @@
     if (!host.id) address?.focus();
   });
 
+  function chosenWay(): Way {
+    if (way === "automatic" || way === "direct") return { kind: way };
+    return { kind: "vpn", vpn: Number(way) };
+  }
+
   async function save(open: boolean) {
     problem = "";
     saved = false;
     try {
       // An empty number field gives no number.
-      const result = await saveHost({ ...draft, keepAlive: draft.keepAlive ?? 0 });
+      const result = await saveHost({ ...draft, keepAlive: draft.keepAlive ?? 0, way: chosenWay() });
       draft = { ...result };
       saved = true;
       onsaved(result, open);
@@ -93,6 +103,19 @@
 
   <details bind:open={more}>
     <summary>More options</summary>
+    <div class="field">
+      <label for="{id}-way">Route</label>
+      <select id="{id}-way" aria-describedby="{id}-way-hint" bind:value={way}>
+        <option value="automatic">Automatic</option>
+        <option value="direct">Always direct</option>
+        {#each vpns.list as vpn (vpn.id)}
+          <option value={String(vpn.id)}>Always through {vpn.name}</option>
+        {/each}
+      </select>
+      <p id="{id}-way-hint" class="hint">
+        The address decides. Change this only when two networks use the same addresses.
+      </p>
+    </div>
     <div class="field">
       <label for="{id}-key">Key file</label>
       <input

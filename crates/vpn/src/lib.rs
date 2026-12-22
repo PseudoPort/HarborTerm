@@ -51,6 +51,10 @@ fn protocol_name(protocol: Protocol) -> &'static CStr {
 pub enum Line {
     Up,
     Down,
+    /// It is down, and what answers at the address of the gateway has a
+    /// certificate that nobody has accepted. A wireless network with a page of
+    /// its own does that until somebody signs in there.
+    Suspicious,
 }
 
 /// Why a connection could not start.

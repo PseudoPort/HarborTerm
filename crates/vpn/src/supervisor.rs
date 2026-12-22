@@ -15,6 +15,7 @@ use crate::{Connection, EndReason, Error, Line, Network};
 /// While the tunnel is down, try again at least this often.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 const SIGN_OF_ACTIVITY: Duration = Duration::from_secs(30);
+const STRANGER: &str = "the gateway shows a certificate that you have not accepted";
 const LOG_LENGTH: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,8 +395,11 @@ impl Shared {
                 _ = &mut stopped => break End::Stopped,
                 reason = connection.ended() => break End::ByItself(reason),
                 Ok(()) = line.changed() => {
-                    let is_up = *line.borrow_and_update() == Line::Up;
-                    if is_up {
+                    let now = *line.borrow_and_update();
+                    if now == Line::Suspicious {
+                        self.tell(number, |report| report.problem = Some(STRANGER.into()));
+                    }
+                    if now == Line::Up {
                         cause = None;
                         if let Some(outage) = outage.take() {
                             let event = Event::Back {
@@ -405,6 +409,7 @@ impl Shared {
                             };
                             self.tell(number, |report| {
                                 report.state = State::Connected;
+                                report.problem = None;
                                 note(report, event);
                             });
                         }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import AddressCheck from "./AddressCheck.svelte";
-  import { listHosts, previewAddress, type Host } from "./api";
+  import { connectVpn, listHosts, previewAddress, type Host, type VpnProfile } from "./api";
   import { clock } from "./clock.svelte";
   import { FilesTab, size } from "./files.svelte";
   import FilesView from "./FilesView.svelte";
@@ -11,6 +11,10 @@
   import { actionOf, hint, type Action } from "./shortcuts";
   import { Tab, type Pane } from "./tabs.svelte";
   import TabView from "./TabView.svelte";
+  import VpnForm from "./VpnForm.svelte";
+  import VpnList from "./VpnList.svelte";
+  import VpnPanel from "./VpnPanel.svelte";
+  import { duration, explain, time, vpns } from "./vpns.svelte";
 
   type View = "terminal" | "files" | "hosts" | "vpn";
   type AnyTab = Tab | FilesTab;
@@ -31,7 +35,30 @@
     jumpHosts: "",
     command: "",
     keepAlive: 30,
+    way: { kind: "automatic" },
   };
+
+  const newVpn: VpnProfile = {
+    id: null,
+    name: "",
+    gateway: "",
+    protocol: "anyConnect",
+    user: "",
+    group: "",
+    certificate: "",
+    added: [],
+    learned: { networks: [], excluded: [], domains: [] },
+    reconnect: true,
+    stayActive: true,
+    warn: true,
+    atStart: false,
+    socks: false,
+    socksPort: 1080,
+    forwards: [],
+  };
+
+  /** How long the news about a drop stays on the screen. */
+  const NEWS_TIME = 5 * 60_000;
 
   let view = $state<View>("terminal");
   let hosts = $state.raw<Host[]>([]);
@@ -43,10 +70,15 @@
   let currentFiles = $state.raw<FilesTab | null>(null);
   let edited = $state.raw<Host | null>(null);
   let adding = $state(false);
+  let editedVpn = $state.raw<VpnProfile | null>(null);
+  let chosenVpn = $state<number | null>(null);
+  /** The time of the last news that the person has closed. */
+  let closedNews = $state(0);
   let address = $state("");
   let addressInput = $state<HTMLInputElement>();
   let hostSearch = $state<HTMLInputElement>();
   let dialog: HTMLDialogElement;
+  let vpnDialog: HTMLDialogElement;
 
   let shown = $derived(view === "terminal" ? current : view === "files" ? currentFiles : null);
   let terminals = $derived(tabs.filter((tab) => tab instanceof Tab));
@@ -63,7 +95,59 @@
     ),
   );
 
-  onMount(loadHosts);
+  let vpn = $derived(vpns.find(chosenVpn) ?? vpns.list[0]);
+  /** What the button at the top is about: a question first, then the one in use. */
+  let topVpn = $derived.by(() => {
+    const ids = vpns.list.flatMap(({ id }) => id ?? []);
+    const busy = (id: number) => vpns.report(id).state !== "off";
+    return ids.find((id) => vpns.question(id)) ?? ids.find(vpns.isOn, vpns) ?? ids.find(busy) ?? null;
+  });
+  /** A drop that the terminals on the screen have survived. */
+  let news = $derived.by(() => {
+    if (view !== "terminal" || !pane || pane.vpn === null) return null;
+    const last = vpns.report(pane.vpn).log.at(-1);
+    if (last?.kind !== "back" || last.time <= closedNews) return null;
+    return clock.now - last.time * 1000 < NEWS_TIME ? last : null;
+  });
+  let vpnTabs = $derived(tabs.filter((tab) => usedVpn(tab) !== null).length);
+
+  onMount(() => {
+    void loadHosts();
+    void vpns.start();
+  });
+
+  function usedVpn(tab: AnyTab): number | null {
+    return tab instanceof Tab ? tab.active.vpn : tab.vpn;
+  }
+
+  function describeVpn(id: number): { text: string; kind: "on" | "asks" | "" } {
+    const name = vpns.name(id);
+    if (vpns.question(id)) return { text: `${name} VPN: waiting for you`, kind: "asks" };
+    switch (vpns.report(id).state) {
+      case "signingIn":
+        return { text: `${name} VPN: connecting`, kind: "" };
+      case "reconnecting":
+        if (vpns.report(id).problem) return { text: `${name} VPN: needs a look`, kind: "asks" };
+        return { text: `${name} VPN: connecting again`, kind: "asks" };
+      case "needsSignIn":
+        return { text: `${name} VPN: sign in again`, kind: "asks" };
+      default: {
+        const left = vpns.timeLeft(id);
+        const end = left === null ? "" : `, ${duration(left)} left`;
+        return { text: `${name} VPN on${end}`, kind: "on" };
+      }
+    }
+  }
+
+  function showVpn(id: number | null) {
+    view = "vpn";
+    if (id !== null) chosenVpn = id;
+  }
+
+  function editVpn(vpn: VpnProfile) {
+    editedVpn = vpn;
+    vpnDialog.showModal();
+  }
 
   $effect(() => {
     if ((view === "terminal" || view === "files") && !shown) addressInput?.focus();
@@ -72,6 +156,7 @@
   async function loadHosts() {
     try {
       hosts = await listHosts();
+      await vpns.load();
     } catch (error) {
       problem = String(error);
     }
@@ -217,11 +302,12 @@
   function handleKey(event: KeyboardEvent) {
     const action = actionOf(event);
     if (!action) return;
-    if (dialog.open) {
+    const open = [dialog, vpnDialog].find((dialog) => dialog.open);
+    if (open) {
       if (action !== "closePane") return;
       // On a Mac, the menu would close the whole window.
       event.preventDefault();
-      dialog.close();
+      open.close();
       return;
     }
     if (action === "copy") {
@@ -239,13 +325,6 @@
     if (!target.closest("input, textarea, .screen")) event.preventDefault();
   }
 
-  function duration(from: number) {
-    const minutes = Math.floor(Math.max(0, clock.now - from) / 60_000);
-    if (minutes === 0) return "less than a minute";
-    const hours = Math.floor(minutes / 60);
-    return hours > 0 ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
-  }
-
   interface TabTitle {
     name: string;
     address: string;
@@ -256,30 +335,34 @@
   function describe(tab: AnyTab): TabTitle {
     const question = { sign: "?", meaning: "Has a question" };
     if (tab instanceof Tab) {
-      const { host, status } = tab.active;
+      const { host, status, step } = tab.active;
+      const waits = step?.kind === "waitForVpn" && vpns.question(step.vpn) !== null;
       const isFine = status.kind === "connected" || status.kind === "connecting";
       const flag = isFine ? null : { sign: "!", meaning: "Not connected" };
       return {
         name: host.name,
         address: host.address,
         icon: "terminal",
-        flag: tab.active.question ? question : flag,
+        flag: tab.active.question || waits ? question : flag,
       };
     }
     const has = (kind: string) => tab.transfers.some(({ state }) => state.kind === kind);
+    const waits = tab.step?.kind === "waitForVpn" && vpns.question(tab.step.vpn) !== null;
     const flag = has("failed") ? { sign: "!", meaning: "A transfer has failed" } : null;
     return {
       name: `${tab.host.name} files`,
       address: tab.host.address,
       icon: "files",
-      flag: tab.question || has("exists") ? question : flag,
+      flag: tab.question || waits || has("exists") ? question : flag,
     };
   }
 
   const sum = (numbers: number[]) => numbers.reduce((total, number) => total + number, 0);
 
-  function route(host: Host) {
-    return host.jumpHosts ? `Through ${host.jumpHosts}` : "Direct connection";
+  function route({ host, vpn }: Pane) {
+    const stops = [...(vpn === null ? [] : [`the ${vpns.name(vpn)} VPN`]), host.jumpHosts];
+    const way = stops.filter(Boolean).join(", then ");
+    return way ? `Through ${way}` : "Direct connection";
   }
 </script>
 
@@ -321,6 +404,9 @@
           >
             <Icon name={icon} size={16} />
             <span class="title">{name}</span>
+            {#if usedVpn(tab) !== null}
+              <span class={["tag", { on: vpns.isOn(usedVpn(tab)!) }]}>VPN</span>
+            {/if}
             {#if flag}
               <span class="flag" role="img" aria-label={flag.meaning}>{flag.sign}</span>
             {/if}
@@ -346,7 +432,43 @@
         <Icon name="plus" size={18} />
       </button>
     </div>
+    {#if vpns.list.length > 0}
+      {const { text, kind } = $derived(
+        topVpn === null ? { text: "VPN off", kind: "" } : describeVpn(topVpn),
+      )}
+      <button type="button" class="vpn-state {kind}" onclick={() => showVpn(topVpn)}>
+        <Icon name={kind === "on" ? "vpnOn" : topVpn === null ? "vpnOff" : "vpn"} size={18} />
+        <span>{text}</span>
+      </button>
+    {/if}
   </header>
+
+  <!-- This row is there only when somebody has to act soon. -->
+  <div class="warnings">
+    {#each vpns.endingSoon as { id, name } (id)}
+      {#if id !== null}
+        <div class="banner warning" role="alert">
+          <Icon name="vpn" size={18} />
+          <span>
+            The {name} VPN ends in {duration(vpns.timeLeft(id) ?? 0)}, because its gateway has a
+            time limit. Sign in again before that, and your tabs open again by themselves.
+          </span>
+          {#if !vpns.report(id).renewing}
+            <button
+              type="button"
+              class="button"
+              onclick={() => {
+                showVpn(id);
+                void connectVpn(id, true);
+              }}
+            >
+              Sign in again
+            </button>
+          {/if}
+        </div>
+      {/if}
+    {/each}
+  </div>
 
   <nav aria-label="Main">
     {#each views as { id, label, icon } (id)}
@@ -361,7 +483,10 @@
     {/each}
   </nav>
 
-  <div class={["body", { "with-list": hasList }]}>
+  <div class={["body", { "with-list": hasList || view === "vpn" }]}>
+    {#if view === "vpn"}
+      <VpnList selected={vpn?.id ?? null} onpick={showVpn} onadd={() => editVpn(newVpn)} />
+    {/if}
     {#if hasList}
       <HostList
         {hosts}
@@ -379,7 +504,10 @@
       {#if current && pane}
         <div class="toolbar">
           <h1>{pane.host.name}</h1>
-          <span class="route">{route(pane.host)}</span>
+          {#if pane.vpn !== null}
+            <span class={["tag", { on: vpns.isOn(pane.vpn) }]}>VPN</span>
+          {/if}
+          <span class="route">{route(pane)}</span>
           <button
             type="button"
             class="button"
@@ -417,6 +545,21 @@
             <Icon name="search" />
           </button>
         </div>
+        {#if news}
+          <div class="banner" role="status">
+            <Icon name="again" size={18} />
+            <span>{time(news.time)}: {explain(news)}</span>
+            <button
+              type="button"
+              class="icon-button"
+              title="Close"
+              aria-label="Close this message"
+              onclick={() => (closedNews = news?.time ?? 0)}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        {/if}
       {:else if view === "terminal"}
         {@render connectPage("Connect to a host", "Connect")}
       {/if}
@@ -459,20 +602,34 @@
       </main>
     {:else if view === "vpn"}
       <main>
-        <div class="page">
-          <h1>No VPN is set up</h1>
-          <p>SSH works without one.</p>
-        </div>
+        {#if vpn && vpn.id !== null}
+          {#key vpn.id}
+            <VpnPanel vpn={{ ...vpn, id: vpn.id }} {hosts} onedit={() => vpn && editVpn(vpn)} />
+          {/key}
+        {:else}
+          <div class="page">
+            <h1>No VPN is set up</h1>
+            <p>
+              SSH works without one. Add the VPN of your company to reach the hosts behind it. No
+              other VPN program is needed.
+            </p>
+            <div class="buttons">
+              <button type="button" class="button main" onclick={() => editVpn(newVpn)}>
+                Add a VPN
+              </button>
+            </div>
+          </div>
+        {/if}
       </main>
     {/if}
   </div>
 
   <footer>
-    {#if problem}
-      <span class="bad" role="alert">{problem}</span>
+    {#if problem || vpns.problem}
+      <span class="bad" role="alert">{problem || vpns.problem}</span>
     {:else if view === "terminal" && pane}
       {#if pane.status.kind === "connected"}
-        <span>Connected for {duration(pane.since)}</span>
+        <span>Connected for {duration(Math.max(0, clock.now - pane.since) / 1000)}</span>
       {/if}
       <span>
         {pane.host.keepAlive ? `Keep-alive every ${pane.host.keepAlive} s` : "No keep-alive"}
@@ -492,7 +649,18 @@
         </span>
       {/if}
     {/if}
-    <span class="end">No VPN in use</span>
+    {#if topVpn !== null && vpns.isOn(topVpn)}
+      {const profile = $derived(vpns.find(topVpn))}
+      <span class="end">
+        {vpnTabs}
+        {vpnTabs === 1 ? "tab uses" : "tabs use"} a VPN. {profile?.name}:
+        {vpns.report(topVpn).session?.addresses[0]}{profile?.socks
+          ? `, SOCKS5 on 127.0.0.1:${profile.socksPort}`
+          : ""}
+      </span>
+    {:else}
+      <span class="end">No VPN in use</span>
+    {/if}
   </footer>
 </div>
 
@@ -513,10 +681,38 @@
   {/if}
 </dialog>
 
+<dialog bind:this={vpnDialog} aria-labelledby="vpn-title" onclose={() => (editedVpn = null)}>
+  {#if editedVpn}
+    <div class="dialog-title">
+      <h1 id="vpn-title">{editedVpn.id === null ? "Add a VPN" : `Change ${editedVpn.name}`}</h1>
+      <button
+        type="button"
+        class="icon-button"
+        aria-label="Close"
+        onclick={() => vpnDialog.close()}
+      >
+        <Icon name="close" />
+      </button>
+    </div>
+    <VpnForm
+      vpn={editedVpn}
+      onsaved={({ id }) => {
+        vpnDialog.close();
+        showVpn(id);
+      }}
+      ondeleted={() => {
+        vpnDialog.close();
+        chosenVpn = null;
+      }}
+      oncancel={() => vpnDialog.close()}
+    />
+  {/if}
+</dialog>
+
 <style>
   .app {
     display: grid;
-    grid-template: 48px minmax(0, 1fr) 30px / 80px minmax(0, 1fr);
+    grid-template: 48px auto minmax(0, 1fr) 30px / 80px minmax(0, 1fr);
     height: 100%;
   }
 
@@ -665,6 +861,65 @@
     .toolbar .button span {
       display: none;
     }
+  }
+
+  .vpn-state {
+    flex: none;
+    align-self: center;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 40%;
+    margin-left: auto;
+    padding: 5px 14px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--paper);
+    font-weight: 600;
+  }
+
+  .vpn-state span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .vpn-state.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--paper);
+  }
+
+  .vpn-state.asks {
+    border-color: var(--warn);
+    background: var(--warn-tint);
+    color: var(--warn);
+  }
+
+  .warnings {
+    grid-column: 1 / -1;
+    background: var(--paper);
+  }
+
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 4px 16px 6px;
+    padding: 8px 12px;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    background: var(--accent-tint);
+  }
+
+  .banner.warning {
+    margin-top: 8px;
+    border-color: var(--warn);
+    background: var(--warn-tint);
+  }
+
+  .banner span {
+    flex: 1;
   }
 
   .route {

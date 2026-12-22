@@ -140,10 +140,10 @@ impl Vpns {
         let stream = timeout(PATIENCE, connecting)
             .await
             .map_err(|_| Error::Timeout(call.host.to_owned()))??;
-        call.prompt.step(Step::Through { vpn });
         Ok(Line {
             stream: Box::new(stream),
             is_patient: true,
+            way: Step::Through { vpn },
         })
     }
 
@@ -186,9 +186,7 @@ fn may_need_vpn(error: &Error) -> bool {
 }
 
 async fn directly(call: &Call<'_>, patience: Duration) -> Result<Line, Error> {
-    let line = dial_directly(call.host, call.port, patience).await?;
-    call.prompt.step(Step::Direct);
-    Ok(line)
+    dial_directly(call.host, call.port, patience).await
 }
 
 pub async fn connect_inside(
@@ -281,6 +279,10 @@ mod tests {
     impl World {
         /// `None` when this computer has no OpenConnect.
         async fn new(added: &[&str]) -> Option<Self> {
+            Self::with(added, Rules::default()).await
+        }
+
+        async fn with(added: &[&str], rules: Rules) -> Option<Self> {
             if std::env::var_os("HARBORTERM_NEEDS_OPENCONNECT").is_none() {
                 harborterm_vpn::Library::find().ok()?;
             }
@@ -289,7 +291,7 @@ mod tests {
             let rules = Rules {
                 password: "correct".into(),
                 ports: HashMap::from([(22, host.port())]),
-                ..Rules::default()
+                ..rules
             };
             let gateway = TestGateway::start(0, rules).await.unwrap();
             let store = Arc::new(Store::open(&folder.path().join("hosts.db")).unwrap());
@@ -380,6 +382,7 @@ mod tests {
         let host = HOST.to_string();
         let mut line = world.dial(&person, &host, Cause::Person).await.unwrap();
         assert!(line.is_patient);
+        assert_eq!(line.way, Step::Through { vpn });
         assert_eq!(greeting(&mut line).await, "SSH-2.0-");
         let first = [
             Step::TryDirectly { vpn },
@@ -387,14 +390,13 @@ mod tests {
                 vpn,
                 tried_directly: true,
             },
-            Step::Through { vpn },
         ];
         assert_eq!(steps(&person), first);
 
         // The VPN is on now, and its own name server knows the host.
         let line = world.dial(&person, "db1.corp.test", Cause::Person).await;
         assert!(line.unwrap().is_patient);
-        assert_eq!(steps(&person), [Step::Through { vpn }]);
+        assert!(steps(&person).is_empty());
         assert_eq!(world.gateway.sign_ins(), 1);
         let learned = world.vpns.store.vpn(vpn).unwrap().learned;
         assert!(learned.domains.contains(&"corp.test".to_owned()));
@@ -412,12 +414,17 @@ mod tests {
             vpn,
             tried_directly: true,
         };
-        assert_eq!(steps(&person), [again, Step::Through { vpn }]);
+        assert_eq!(steps(&person), [again]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_person_shows_the_way_to_an_unknown_host() {
-        let Some(world) = World::new(&[]).await else {
+        // This gateway does not say what is behind it.
+        let rules = Rules {
+            silent: true,
+            ..Rules::default()
+        };
+        let Some(world) = World::with(&[], rules).await else {
             return;
         };
         let vpn = world.vpn;
@@ -458,6 +465,7 @@ mod tests {
         // Nobody knows the password, but the key comes first.
         let refused = link.connection(prompt.clone(), Cause::Person).await;
         assert!(refused.is_err());
+        assert_eq!(steps(&person), [Step::Direct]);
         assert!(Path::exists(&world.folder.path().join("known")));
 
         let call = Call {
@@ -468,9 +476,8 @@ mod tests {
             prompt: &prompt,
         };
         let line = Ways(world.vpns.clone()).dial(call).await.unwrap();
-        assert!(!line.is_patient);
-        let near = Step::TryDirectly { vpn: world.vpn };
-        assert_eq!(steps(&person), [near, Step::Direct]);
+        assert_eq!((line.is_patient, line.way), (false, Step::Direct));
+        assert_eq!(steps(&person), [Step::TryDirectly { vpn: world.vpn }]);
         assert_eq!(world.gateway.sign_ins(), 0);
     }
 

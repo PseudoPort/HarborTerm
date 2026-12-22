@@ -58,7 +58,11 @@ pub enum Choice {
 
 /// The numbers belong to the VPN profiles of the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Step {
     /// The host is behind this VPN. Maybe the computer is there as well.
     TryDirectly {

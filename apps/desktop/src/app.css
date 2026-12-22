@@ -12,6 +12,8 @@
   --danger: #a3262a;
   --danger-tint: #fbe9e9;
   --good: #1f6f43;
+  --warn: #7a4a00;
+  --warn-tint: #fdeccb;
 
   /* The terminal is dark. */
   --screen: #161e28;
@@ -135,5 +137,71 @@ button {
 
 .problem {
   margin: 12px 0 0;
+  color: var(--danger);
+}
+
+.field select {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: inherit;
+  font: inherit;
+}
+
+/* Says that something is behind a VPN. It is filled while the VPN is on. */
+.tag {
+  padding: 1px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.tag.on {
+  background: var(--accent);
+  color: var(--paper);
+}
+
+/* A question on top of a terminal or of files. */
+.cover {
+  position: absolute;
+  inset: 32px 0 0;
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  align-items: safe center;
+  padding: 12px;
+  overflow: auto;
+  background: rgb(22 30 40 / 80%);
+}
+
+.card {
+  width: 100%;
+  max-width: 480px;
+  padding: 20px;
+  border-radius: 12px;
+  outline: none;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.card h2,
+.card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.card h2 {
+  font-size: 18px;
+}
+
+.card p {
+  color: var(--ink-soft);
+}
+
+.card .danger:not(.button) {
   color: var(--danger);
 }
