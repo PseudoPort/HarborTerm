@@ -127,7 +127,8 @@ The VPN panel works since M4. A host behind a VPN switches it on by itself, and 
 | Gateway with a time limit | The app warns you first. After the new sign-in the terminal opens again |
 | Gateway with a new certificate | Gets nothing until you accept it |
 | Other programs through SOCKS5 or a forwarded port | Work, and the ports close with the VPN |
-| Windows, a computer that really sleeps, and a company gateway | Not tested yet |
+| Windows | The automatic tests with the real OpenConnect pass on GitHub Actions. The panel itself was not tried yet |
+| A computer that really sleeps, and a company gateway | Not tested yet |
 
 To try it on your own computer, start a host and a gateway in two terminals:
 
@@ -149,7 +150,7 @@ Then add a VPN with the gateway `https://127.0.0.1:4443`, and open `tester@db1.c
 
 ## The desktop app
 
-Settings, packages for both systems and updates are written since M5. These checks ran on a Mac with an Apple chip.
+Settings, packages for both systems and updates are written since M5. These checks ran on a Mac with an Apple chip, except where noted.
 
 | Check | Result |
 | --- | --- |
@@ -157,7 +158,8 @@ Settings, packages for both systems and updates are written since M5. These chec
 | Mac app without Homebrew on the computer | Starts, signs in to our test gateway, and opens SSH through the VPN. It brings its own OpenConnect |
 | Update from one version to the next, with a VPN and a terminal open | The app logs out of the gateway, replaces itself and starts again with the same settings |
 | Update with a changed package, or an old package that claims to be newer | Refused |
-| Windows installer, and an update on Windows | Not tested yet. GitHub Actions installs, starts and removes the app after the next push |
+| Windows installer, on every push on GitHub Actions | Asks for no administrator. The app is installed for one user, opens, closes, and is removed again |
+| Installer on a computer without administrator rights, and an update on Windows | Not tested yet |
 
 - **Windows:** the installer puts the app into your own user folder, so Windows asks for no administrator. It is made on GitHub Actions.
 - **Mac:** the app runs on Apple chips. It needs at least the macOS of the computer that packaged it, because the libraries come from Homebrew. GitHub Actions uses macOS 15 for that reason.

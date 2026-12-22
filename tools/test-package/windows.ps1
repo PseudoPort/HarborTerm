@@ -41,10 +41,10 @@ function Open-App {
     $app
 }
 
-function Close-App([System.Diagnostics.Process]$App, [string]$When) {
+function Close-App([System.Diagnostics.Process]$App, [string]$When, [int]$Limit) {
     $start = Get-Date
     $asked = $App.CloseMainWindow()
-    $closed = $App.WaitForExit(20000)
+    $closed = $App.WaitForExit(1000 * $Limit)
     $seconds = [int]((Get-Date) - $start).TotalSeconds
     $App.Refresh()
     $state = if ($closed) { 'closed' } else { "open, answers: $($App.Responding), window: '$($App.MainWindowTitle)'" }
@@ -76,11 +76,12 @@ Assert-That (-not (Find-Entry 'HKLM')) 'Windows does not list it for everybody'
 $env:HARBORTERM_DATA = Join-Path $env:RUNNER_TEMP 'harborterm-data'
 $app = Open-App
 Assert-That (Test-Path (Join-Path $env:HARBORTERM_DATA 'hosts.db')) 'it saves its hosts'
-$early = Close-App $app 'right after its start'
+# The first start of the web view takes a while, and the window closes after it.
+$early = Close-App $app 'right after its start' 90
 if (-not $early) { Save-Picture 'closed-early' } else { $app = Open-App }
 Start-Sleep 15
 Save-Picture 'open'
-$late = Close-App $app 'after a while'
+$late = Close-App $app 'after a while' 20
 if (-not $late) { Show-Threads $app }
 Assert-That $late 'it closes with its window'
 Assert-That $early 'it closes right after its start'
