@@ -1,0 +1,29 @@
+# Rust
+target/
+
+# JavaScript
+node_modules/
+dist/
+
+# Secrets and local settings, never in this public repository
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ecdsa*
+id_ed25519*
+
+# Logs
+*.log
+
+# Editors and operating systems
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+Desktop.ini
