@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # The branches of the milestones, such as m3-sftp, get tested as well.
+    branches: [main, "m[0-9]*"]
   pull_request:
 
 permissions:
