@@ -15,7 +15,7 @@ use tokio::time::timeout;
 
 use crate::vpns::{Live, Vpns, lock};
 
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
+pub const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 20 });
 /// After this, the person can say which VPN the host is behind.
 const FIRST_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// In the same building as the host, this is plenty.
@@ -191,7 +191,7 @@ async fn directly(call: &Call<'_>, patience: Duration) -> Result<Line, Error> {
     Ok(line)
 }
 
-async fn connect_inside(
+pub async fn connect_inside(
     stack: &Stack,
     host: &str,
     port: u16,
@@ -472,5 +472,64 @@ mod tests {
         let near = Step::TryDirectly { vpn: world.vpn };
         assert_eq!(steps(&person), [near, Step::Direct]);
         assert_eq!(world.gateway.sign_ins(), 0);
+    }
+
+    /// What a program sees on a port of this computer.
+    async fn hear(port: u16, send: &[u8], expected: &[u8]) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let heard = async {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+            stream.write_all(send).await?;
+            let mut heard = vec![0; expected.len()];
+            stream.read_exact(&mut heard).await?;
+            std::io::Result::Ok(heard)
+        };
+        let heard = timeout(PATIENCE, heard).await.expect("no answer");
+        assert_eq!(heard.unwrap(), expected);
+    }
+
+    async fn free_port() -> u16 {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await;
+        listener.unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_programs_can_use_the_vpn() {
+        let Some(world) = World::new(&[]).await else {
+            return;
+        };
+        let (forward, socks) = (free_port().await, free_port().await);
+        let store = &world.vpns.store;
+        let changed = store.change_vpn(world.vpn, |profile| {
+            profile.socks = true;
+            profile.socks_port = socks;
+            profile.forwards = vec![harborterm_store::Forward {
+                port: forward,
+                host: "db1.corp.test".into(),
+                host_port: 22,
+            }];
+        });
+        let profile = changed.unwrap();
+        let live = world.vpns.live(&profile).unwrap();
+        world.vpns.connect(&live).await.unwrap();
+        let mut ports = live.ports();
+        let open = timeout(PATIENCE, ports.wait_for(|ports| ports.len() == 2)).await;
+        let open = open.expect("no port is open").unwrap().clone();
+        assert!(open.iter().all(|port| port.problem.is_none()), "{open:?}");
+
+        hear(forward, b"", b"SSH-2.0-").await;
+        let inside = [b"\x05\x01\0\x05\x01\0\x03\x0ddb1.corp.test", &[0, 22][..]].concat();
+        let answer = b"\x05\0\x05\0\0\x01\0\0\0\0\0\0SSH-2.0-";
+        hear(socks, &inside, answer).await;
+        // This one is not behind the VPN.
+        let port = world.host.port().to_be_bytes();
+        let outside = [&b"\x05\x01\0\x05\x01\0\x01\x7f\0\0\x01"[..], &port].concat();
+        hear(socks, &outside, answer).await;
+
+        live.switch_off().await;
+        let closed = timeout(PATIENCE, ports.wait_for(|ports| ports.is_empty())).await;
+        closed.expect("the ports stay open").unwrap();
+        let late = tokio::net::TcpStream::connect(("127.0.0.1", forward)).await;
+        assert!(late.is_err());
     }
 }

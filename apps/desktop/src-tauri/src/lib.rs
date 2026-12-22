@@ -2,13 +2,14 @@ mod dialer;
 mod files;
 mod pane;
 mod questions;
+mod sharing;
 mod shells;
 mod vpns;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use harborterm_core::{HostAddress, Route, pick_route};
+use harborterm_core::{HostAddress, Route, Way, pick_route};
 use harborterm_ssh::KnownHosts;
 use harborterm_store::{Host, Store};
 use serde::Serialize;
@@ -35,15 +36,38 @@ struct AddressPreview {
 #[tauri::command]
 fn preview_address(app: State<'_, App>, input: &str) -> Result<AddressPreview, String> {
     let address = HostAddress::parse(input).map_err(|e| e.to_string())?;
-    // Only the first host on the way needs a route of its own.
-    let first = address.jump_hosts.first().map(|hop| &hop.host);
-    let route = pick_route(first.unwrap_or(&address.host), &app.vpns.scopes());
+    let route = pick_route(first_host(&address), &app.vpns.scopes());
     Ok(AddressPreview { address, route })
 }
 
 #[tauri::command]
 fn list_hosts(app: State<'_, App>) -> Result<Vec<Host>, String> {
     app.store.hosts().map_err(|e| e.to_string())
+}
+
+/// The hosts that are behind a VPN, with the number of the VPN.
+#[tauri::command]
+fn hosts_behind_vpns(app: State<'_, App>) -> Result<Vec<(i64, i64)>, String> {
+    let vpns = app.vpns.scopes();
+    let hosts = app.store.hosts().map_err(|e| e.to_string())?;
+    let behind = hosts.iter().filter_map(|host| {
+        let vpn = match host.way {
+            Way::Direct => None,
+            Way::Vpn(vpn) => Some(vpn),
+            Way::Automatic => match pick_route(first_host(&host.target().ok()?), &vpns) {
+                Route::Vpn { id, .. } => Some(id),
+                Route::Direct => None,
+            },
+        };
+        Some((host.id?, vpn?))
+    });
+    Ok(behind.collect())
+}
+
+/// The first one on the way. Only this one needs a route.
+fn first_host(address: &HostAddress) -> &str {
+    let first = address.jump_hosts.first().map(|hop| &hop.host);
+    first.unwrap_or(&address.host)
 }
 
 #[tauri::command]
@@ -97,6 +121,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             preview_address,
             list_hosts,
+            hosts_behind_vpns,
             save_host,
             delete_host,
             shells::open_shell,

@@ -13,11 +13,13 @@ use serde::Serialize;
 use tauri::State;
 use tauri::async_runtime::{spawn, spawn_blocking};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tokio::sync::watch;
 
 use crate::App;
 use crate::dialer::Nearby;
 use crate::pane::Answer;
 use crate::questions::{Learned, Question, Questions, SignIn, keychain_name};
+use crate::sharing::{PortReport, Sharing, Way};
 
 /// How long a gateway may take to hear that we leave.
 const GOODBYE: Duration = Duration::from_secs(2);
@@ -40,6 +42,8 @@ pub(crate) struct Live {
     questions: Arc<Questions>,
     /// The gateway has answered during the last sign-in.
     was_reached: AtomicBool,
+    sharing: tokio::sync::Mutex<Sharing>,
+    ports: watch::Sender<Vec<PortReport>>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +53,7 @@ enum Event<'a> {
         vpn: i64,
         report: &'a Report,
         question: Option<&'a Question>,
+        ports: &'a [PortReport],
     },
     /// The app has learned something, so the list is out of date.
     Changed,
@@ -95,6 +100,8 @@ impl Vpns {
                 vpn: Vpn::new(options(profile)),
                 questions: Arc::default(),
                 was_reached: AtomicBool::new(false),
+                sharing: Default::default(),
+                ports: Default::default(),
             });
             spawn(follow(Arc::downgrade(self), live.clone()));
             live
@@ -119,6 +126,7 @@ impl Vpns {
             vpn: live.id,
             report: &report,
             question: question.as_ref(),
+            ports: &live.ports.borrow(),
         };
         send(&events, &event);
     }
@@ -220,6 +228,8 @@ impl Vpns {
         let profile = self.store.save_vpn(profile).map_err(text)?;
         if let Some(live) = self.live(&profile) {
             live.vpn.set_options(options(&profile));
+            let vpns = self.clone();
+            spawn(async move { vpns.share(&live).await });
         }
         if let Some(old) = old
             && (&old.gateway, &old.user) != (&profile.gateway, &profile.user)
@@ -227,6 +237,20 @@ impl Vpns {
             forget_password(&old);
         }
         Ok(profile)
+    }
+
+    /// Opens the ports for other programs while the VPN is on.
+    async fn share(self: &Arc<Self>, live: &Arc<Live>) {
+        let mut sharing = live.sharing.lock().await;
+        let is_on = live.stack().is_some();
+        let profile = self.store.vpn(live.id).ok().filter(|_| is_on);
+        let way = Arc::new(Way {
+            vpns: Arc::downgrade(self),
+            live: Arc::downgrade(live),
+        });
+        if let Some(ports) = sharing.set(profile.as_ref(), &way).await {
+            live.ports.send_replace(ports);
+        }
     }
 
     async fn delete(&self, id: i64) -> Result<(), String> {
@@ -294,8 +318,18 @@ impl Live {
         self.vpn.stack()
     }
 
+    pub(crate) fn takes_everything(&self) -> bool {
+        let network = self.vpn.network();
+        network.is_some_and(|network| network.is_everything())
+    }
+
     pub(crate) fn was_switched_off(&self) -> bool {
         self.vpn.was_switched_off()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ports(&self) -> watch::Receiver<Vec<PortReport>> {
+        self.ports.subscribe()
     }
 
     pub(crate) async fn switch_off(&self) {
@@ -330,19 +364,23 @@ fn forget_password(profile: &VpnProfile) {
 /// Shows every change until the VPN is deleted.
 async fn follow(vpns: Weak<Vpns>, live: Arc<Live>) {
     let (mut report, mut question) = (live.vpn.report(), live.questions.shown());
+    let mut ports = live.ports.subscribe();
     let live = Arc::downgrade(&live);
     loop {
         let changed = tokio::select! {
             changed = report.changed() => changed,
             changed = question.changed() => changed,
+            changed = ports.changed() => changed,
         };
         let (Ok(()), Some(vpns), Some(live)) = (changed, vpns.upgrade(), live.upgrade()) else {
             return;
         };
-        // Both are about to be shown.
+        // All of them are about to be shown.
         report.mark_unchanged();
         question.mark_unchanged();
+        ports.mark_unchanged();
         vpns.show(&live);
+        vpns.share(&live).await;
     }
 }
 

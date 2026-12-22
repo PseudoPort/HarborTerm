@@ -1876,6 +1876,7 @@ name = "harborterm-desktop"
 version = "0.0.1"
 dependencies = [
  "harborterm-core",
+ "harborterm-proxy",
  "harborterm-ssh",
  "harborterm-store",
  "harborterm-test-ssh-server",
@@ -1894,6 +1895,13 @@ name = "harborterm-netstack"
 version = "0.0.1"
 dependencies = [
  "smoltcp",
+ "tokio",
+]
+
+[[package]]
+name = "harborterm-proxy"
+version = "0.0.1"
+dependencies = [
  "tokio",
 ]
 

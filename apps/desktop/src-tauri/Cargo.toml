@@ -21,6 +21,7 @@ tauri-build.workspace = true
 
 [dependencies]
 harborterm-core.workspace = true
+harborterm-proxy.workspace = true
 harborterm-ssh.workspace = true
 harborterm-store.workspace = true
 harborterm-vpn.workspace = true
