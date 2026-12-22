@@ -111,13 +111,40 @@ tools\test-gateway\test.ps1
 
 On a Mac, where the library comes from Homebrew, `cargo test -p harborterm-vpn` signs in to a small gateway of our own. It also cuts the connection under an open stream, which has to carry on.
 
-To try another gateway, run `cargo run -p harborterm-vpn-test -- vpn.example.com`. It asks for the password on the screen, and prints the networks and names behind that gateway. It cannot sign in through a browser yet.
+To try another gateway, run `cargo run -p harborterm-vpn-test -- vpn.example.com`. It asks for the password on the screen, and prints the networks and names behind that gateway. If the gateway wants a sign-in in the browser, it prints the address of that page.
+
+### The VPN in the app
+
+The VPN panel works since M4. A host behind a VPN switches it on by itself, and all tabs share one sign-in. These checks ran in the real window on a Mac, against the small gateway from this repository.
+
+| Check | Result |
+| --- | --- |
+| Sign-in with a group, a password and a one-time code | Works |
+| Sign-in on a web page, in your browser or in a window of the app | Works, and the page can do nothing in the app |
+| Host that does not answer directly | The app asks once which VPN to try, and remembers it |
+| VPN cut while a terminal is open | Comes back by itself, and what you typed in the meantime arrives |
+| App held still for four and a half minutes without a network, like in a sleeping computer | The same terminal carries on within a second after the network is back |
+| Gateway with a time limit | The app warns you first. After the new sign-in the terminal opens again |
+| Gateway with a new certificate | Gets nothing until you accept it |
+| Other programs through SOCKS5 or a forwarded port | Work, and the ports close with the VPN |
+| Windows, a computer that really sleeps, and a company gateway | Not tested yet |
+
+To try it on your own computer, start a host and a gateway in two terminals:
+
+```bash
+HARBORTERM_SSH_PASSWORD=one cargo run -p harborterm-test-ssh-server -- 2299
+HARBORTERM_VPN_PASSWORD=two cargo run -p harborterm-test-vpn-gateway -- 4443 22=2299
+```
+
+Then add a VPN with the gateway `https://127.0.0.1:4443`, and open `tester@db1.corp.test`. The user name is `tester` in both places. `HARBORTERM_VPN_CODE=123456` adds a one-time code, `HARBORTERM_VPN_GROUPS=Staff,Admins` adds groups, `HARBORTERM_VPN_MINUTES=20` adds a time limit, and `HARBORTERM_VPN_WEB=browser` or `window` moves the sign-in to a web page.
 
 ### Limits of this mode
 
 - Other programs do not enter the VPN on their own. They need the SOCKS5 proxy or a port forward, and this includes Remote Desktop.
 - `ping` from a normal command prompt cannot reach internal hosts.
 - A gateway that insists on Cisco's host scan may refuse the connection, because OpenConnect [does not support that scan on Windows](https://www.infradead.org/openconnect/platforms.html).
+- The web sign-in of GlobalProtect does not work yet, because its last page hides the result where the app's window cannot see it. AnyConnect gateways do not have this problem.
+- The app's own sign-in window stays empty when the computer does not trust the certificate of the sign-in page. It also forgets everything when it closes, so nothing about you stays on the disk.
 - A whole-computer mode with a real adapter can come later, for machines where you have administrator rights.
 
 ## Architecture

@@ -101,6 +101,8 @@
 
   small {
     display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
     color: var(--ink-soft);
     font-size: 12px;
     font-weight: 400;

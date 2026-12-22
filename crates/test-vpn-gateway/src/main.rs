@@ -4,9 +4,11 @@
 //! asks for the one-time code from HARBORTERM_VPN_CODE, if there is one.
 //! HARBORTERM_VPN_GROUPS is a list with commas, and HARBORTERM_VPN_MINUTES is
 //! the time limit of a session. With HARBORTERM_VPN_WEB=browser or =window, the
-//! person signs in on a web page instead. The ports lead from the host behind the gateway
-//! to this computer. The output is the fingerprint of the certificate and the
-//! port, which is a free one for port 0.
+//! person signs in on a web page instead.
+//!
+//! The ports lead from the host behind the gateway to this computer. The output
+//! is the fingerprint of the certificate and the port, which is a free one for
+//! port 0.
 //!
 //! A line on the standard input ends all sessions.
 
