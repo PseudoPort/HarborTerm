@@ -33,7 +33,7 @@ Signs in to a VPN gateway and prints the networks and names behind it.
 Passwords are asked for on the screen. For automatic tests they can also come
 from HARBORTERM_VPN_PASSWORD and HARBORTERM_SSH_PASSWORD.";
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
 #[derive(Default)]
 struct Options {
@@ -272,13 +272,13 @@ impl Prompt for Answers {
         ask_yes("Go on?")
     }
 
-    fn open_browser(&mut self, address: &str) {
+    fn open_browser(&mut self, address: &str) -> Result<(), String> {
         println!("Open this page in a browser on this computer, and sign in:\n{address}");
+        Ok(())
     }
 
-    fn open_window(&mut self, _: &str) -> Option<Box<dyn SignInWindow>> {
-        eprintln!("This gateway wants a sign-in in a window, and only the app has one.");
-        None
+    fn open_window(&mut self, _: &str) -> Result<Box<dyn SignInWindow>, String> {
+        Err("it wants a sign-in in a window, and only the app has one".into())
     }
 
     fn fill_in(&mut self, form: &Form) -> Option<Vec<Secret>> {

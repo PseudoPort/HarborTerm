@@ -21,11 +21,12 @@ pub trait Prompt: Send {
 
     /// The person signs in on this web page, in their own browser. The browser
     /// then tells the library, so there is nothing to wait for.
-    fn open_browser(&mut self, address: &str);
+    ///
+    /// The error says why the page cannot open, and ends the sign-in.
+    fn open_browser(&mut self, address: &str) -> Result<(), String>;
 
-    /// The person signs in on this web page, in a window of the app. Return
-    /// `None` when there can be no window.
-    fn open_window(&mut self, address: &str) -> Option<Box<dyn SignInWindow>>;
+    /// The person signs in on this web page, in a window of the app.
+    fn open_window(&mut self, address: &str) -> Result<Box<dyn SignInWindow>, String>;
 
     /// OpenConnect leaves out messages with more detail than this.
     fn log_level(&self) -> Level {

@@ -4,11 +4,13 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use harborterm_store::{Store, VpnProfile, keychain};
-use harborterm_vpn::{Certificate, Field, FieldKind, Form, Prompt, Secret};
+use harborterm_vpn::{Certificate, Field, FieldKind, Form, Prompt, Protocol, Secret, SignInWindow};
 use serde::Serialize;
-use tokio::sync::{oneshot, watch};
+use tauri::async_runtime::spawn;
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::pane::Answer;
+use crate::web::{Opened, Web, web_address};
 
 /// Holds the one question that waits for the person.
 #[derive(Default)]
@@ -54,6 +56,14 @@ pub enum What {
         can_remember: bool,
         remembered: bool,
     },
+    /// The person signs in on a web page. An answer opens it once more.
+    Web {
+        host: String,
+        /// The page is in a window of the app, and not in the browser.
+        in_window: bool,
+        /// Why the page did not open.
+        problem: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -94,18 +104,23 @@ impl Questions {
 
     /// Waits on this thread until the person answers, or the sign-in is over.
     fn ask(&self, sign_in: u64, what: What) -> Option<Answer> {
-        let (sender, receiver) = oneshot::channel();
-        {
-            let mut waiting = self.lock();
-            if waiting.sign_in != sign_in {
-                return None;
-            }
-            waiting.last += 1;
-            waiting.answer = Some(sender);
-            let question = waiting.last;
-            self.shown.send_replace(Some(Question { question, what }));
+        let answer = self.show(sign_in, what)?;
+        answer.blocking_recv().ok().flatten()
+    }
+
+    /// Takes the place of the question before. The answer never comes when the
+    /// sign-in goes on without it.
+    fn show(&self, sign_in: u64, what: What) -> Option<oneshot::Receiver<Option<Answer>>> {
+        let mut waiting = self.lock();
+        if waiting.sign_in != sign_in {
+            return None;
         }
-        receiver.blocking_recv().ok().flatten()
+        let (sender, receiver) = oneshot::channel();
+        waiting.last += 1;
+        waiting.answer = Some(sender);
+        let question = waiting.last;
+        self.shown.send_replace(Some(Question { question, what }));
+        Some(receiver)
     }
 }
 
@@ -114,6 +129,7 @@ pub struct SignIn {
     questions: Arc<Questions>,
     number: u64,
     learned: Arc<Mutex<Learned>>,
+    cancelled: Arc<Notify>,
 }
 
 /// What a sign-in has shown, for the next one.
@@ -140,19 +156,33 @@ impl SignIn {
             questions,
             number,
             learned: Arc::default(),
+            cancelled: Arc::default(),
         }
     }
 
-    pub fn prompt(&self, store: Arc<Store>, profile: VpnProfile) -> Box<dyn Prompt> {
+    pub fn prompt(
+        &self,
+        store: Arc<Store>,
+        profile: VpnProfile,
+        web: Arc<dyn Web>,
+    ) -> Box<dyn Prompt> {
         Box::new(Answers {
             questions: self.questions.clone(),
             number: self.number,
             learned: self.learned.clone(),
+            cancelled: self.cancelled.clone(),
             store,
             profile,
+            web,
             filled_in: Vec::new(),
             password_form: None,
         })
+    }
+
+    /// Waits until the person gives up a sign-in that asks them nothing, because
+    /// it waits for a web page.
+    pub async fn cancelled(&self) {
+        self.cancelled.notified().await;
     }
 
     pub fn learned(&self) -> Learned {
@@ -189,8 +219,10 @@ struct Answers {
     questions: Arc<Questions>,
     number: u64,
     learned: Arc<Mutex<Learned>>,
+    cancelled: Arc<Notify>,
     store: Arc<Store>,
     profile: VpnProfile,
+    web: Arc<dyn Web>,
     /// The fields that got their answer without the person. When one of them
     /// comes back, the answer was wrong.
     filled_in: Vec<String>,
@@ -237,6 +269,37 @@ impl Answers {
             }
         }
     }
+}
+
+/// Shows the card of a web page until the sign-in goes on without it. `open`
+/// opens the page once more, and returns what went wrong.
+fn show_web_card(
+    answers: &Answers,
+    host: &str,
+    in_window: bool,
+    open: impl Fn() -> Option<String> + Send + 'static,
+) {
+    let (questions, number) = (answers.questions.clone(), answers.number);
+    let (cancelled, host) = (answers.cancelled.clone(), host.to_owned());
+    let show = move |problem| {
+        let host = host.clone();
+        let what = What::Web {
+            host,
+            in_window,
+            problem,
+        };
+        questions.show(number, what)
+    };
+    let mut answer = show(None);
+    spawn(async move {
+        while let Some(waiting) = answer {
+            match waiting.await {
+                Ok(Some(_)) => answer = show(open()),
+                Ok(None) => return cancelled.notify_one(),
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 impl Prompt for Answers {
@@ -353,5 +416,33 @@ impl Prompt for Answers {
             lock(&self.learned).password = is_change.then_some(keep);
         }
         Some(values)
+    }
+    fn open_browser(&mut self, address: &str) -> Result<(), String> {
+        // A new try would open the page over and over.
+        lock(&self.learned).was_reached = true;
+        let address = web_address(address)?;
+        self.web.open_browser(&address)?;
+        let (web, host) = (self.web.clone(), address.clone());
+        let host = host.host_str().unwrap_or_default();
+        show_web_card(self, host, false, move || web.open_browser(&address).err());
+        Ok(())
+    }
+
+    fn open_window(&mut self, address: &str) -> Result<Box<dyn SignInWindow>, String> {
+        lock(&self.learned).was_reached = true;
+        if self.profile.protocol == Protocol::GlobalProtect {
+            // It hides the result in the headers of its last page, and the
+            // window does not show us those.
+            return Err("HarborTerm cannot do the web sign-in of GlobalProtect yet".into());
+        }
+        let address = web_address(address)?;
+        let title = format!("Sign in to {}", self.profile.name);
+        let Opened { window, show } = self.web.open_window(&address, &title)?;
+        let host = address.host_str().unwrap_or_default();
+        show_web_card(self, host, true, move || {
+            show();
+            None
+        });
+        Ok(window)
     }
 }

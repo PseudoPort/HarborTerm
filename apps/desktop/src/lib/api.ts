@@ -236,6 +236,15 @@ export type VpnQuestion =
       /** False for a code that works only once. */
       canRemember: boolean;
       remembered: boolean;
+    }
+  /** The person signs in on a web page. An answer opens it once more. */
+  | {
+      kind: "web";
+      question: number;
+      host: string;
+      /** The page is in a window of the app, and not in the browser. */
+      inWindow: boolean;
+      problem: string | null;
     };
 
 export interface VpnField {

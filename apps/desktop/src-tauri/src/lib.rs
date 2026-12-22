@@ -5,6 +5,7 @@ mod questions;
 mod sharing;
 mod shells;
 mod vpns;
+mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,11 +15,14 @@ use harborterm_ssh::KnownHosts;
 use harborterm_store::{Host, Store};
 use serde::Serialize;
 use tauri::webview::PageLoadEvent;
-use tauri::{Manager, RunEvent, State, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, State, WebviewWindowBuilder, WindowEvent};
 
 use crate::dialer::Ways;
 use crate::shells::Shells;
 use crate::vpns::Vpns;
+
+/// The name that Tauri gives to the window in `tauri.conf.json`.
+const MAIN: &str = "main";
 
 struct App {
     store: Arc<Store>,
@@ -95,7 +99,11 @@ fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let known_hosts = KnownHosts::new(folder.join("known_hosts"), Some(shared));
     let known_hosts = Arc::new(known_hosts);
     let store = Arc::new(Store::open(&folder.join("hosts.db"))?);
-    let vpns = Arc::new(Vpns::new(store.clone(), known_hosts.clone()));
+    let vpns = Arc::new(Vpns::new(
+        store.clone(),
+        known_hosts.clone(),
+        Arc::new(app.handle().clone()),
+    ));
     app.manage(App {
         store,
         shells: Shells::new(known_hosts, Arc::new(Ways(vpns.clone()))),
@@ -114,7 +122,7 @@ pub fn run() {
         .setup(set_up)
         .on_page_load(|webview, page| {
             // A page that loads again has forgotten its terminals.
-            if page.event() == PageLoadEvent::Started {
+            if webview.label() == MAIN && page.event() == PageLoadEvent::Started {
                 webview.state::<App>().shells.close_all();
             }
         })
@@ -154,12 +162,19 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("HarborTerm could not start")
-        .run(|app, event| {
+        .run(|app, event| match event {
+            // The window of a sign-in must not keep the app alive.
+            RunEvent::WindowEvent { label, event, .. }
+                if label == MAIN && matches!(event, WindowEvent::Destroyed) =>
+            {
+                app.exit(0);
+            }
             // The window is already gone, so nobody notices the wait.
-            if let RunEvent::Exit = event {
+            RunEvent::Exit => {
                 let app = app.state::<App>();
                 app.shells.close_all();
                 tauri::async_runtime::block_on(app.vpns.close());
             }
+            _ => {}
         });
 }

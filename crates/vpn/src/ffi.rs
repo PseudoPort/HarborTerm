@@ -180,6 +180,7 @@ functions! {
     set_dpd: fn(*mut Info, c_int);
     setup_cmd_pipe: fn(*mut Info) -> RawCommandPipe;
     parse_url: fn(*mut Info, *const c_char) -> c_int;
+    reset_ssl: fn(*mut Info);
     obtain_cookie: fn(*mut Info) -> c_int;
     make_cstp_connection: fn(*mut Info) -> c_int;
     setup_dtls: fn(*mut Info, c_int) -> c_int;
@@ -347,6 +348,8 @@ struct Context {
     group: Option<CString>,
     /// What the last form came to.
     form: c_int,
+    /// The library now knows the group, but could not go on with it.
+    start_over: bool,
     /// A web page has been part of this sign-in.
     had_web_page: bool,
     /// Why the sign-in had to end, when we know it better than the library.
@@ -383,6 +386,7 @@ impl Session {
             remote: remote.clone(),
             group: None,
             form: FORM_OK,
+            start_over: false,
             had_web_page: false,
             failure: None,
             errors: Vec::new(),
@@ -446,7 +450,17 @@ impl Session {
             return Err(Error::Gateway(self.reason()));
         }
         // SAFETY: `info` is valid. Callbacks run on this thread.
-        match unsafe { (functions.obtain_cookie)(self.info) } {
+        let mut result = unsafe { (functions.obtain_cookie)(self.info) };
+        // SAFETY: no callback runs now.
+        if result != 0 && unsafe { std::mem::take(&mut (*self.context).start_over) } {
+            // SAFETY: as above.
+            unsafe { (functions.reset_ssl)(self.info) };
+            if !self.remote.was_stopped() {
+                // SAFETY: as above.
+                result = unsafe { (functions.obtain_cookie)(self.info) };
+            }
+        }
+        match result {
             0 => Ok(()),
             result if result > 0 || self.remote.was_stopped() => Err(Error::Cancelled),
             _ => {
@@ -592,21 +606,14 @@ unsafe extern "C" fn on_browser(
 ) -> c_int {
     // SAFETY: our own pointer and a text that is valid during the callback.
     let (context, address) = unsafe { (&mut *context.cast::<Context>(), text(address)) };
-    match address {
-        Some(address) if context.form == FORM_OK => {
-            context.prompt.open_browser(&address);
-            return FORM_OK;
+    if context.form == FORM_OK {
+        let address = address.unwrap_or_default();
+        match context.prompt.open_browser(&address) {
+            Ok(()) => return FORM_OK,
+            Err(problem) => context.failure = Some(problem),
         }
-        Some(_) if context.form == FORM_NEW_GROUP => {
-            context.failure = Some(
-                "its first group signs in with the browser, and that leaves no way to another \
-                 group. Ask your IT team for the address of your own group"
-                    .into(),
-            );
-        }
-        Some(_) => {}
-        None => context.failure = Some("the gateway named no web page".into()),
     }
+    context.start_over = context.form == FORM_NEW_GROUP;
     context.remote.interrupt();
     FORM_OK
 }
@@ -622,10 +629,12 @@ unsafe extern "C" fn on_window(
     if context.form != FORM_OK {
         return context.form;
     }
-    let window = address.and_then(|address| context.prompt.open_window(&address));
-    let Some(mut window) = window else {
-        context.failure = Some("the web page of the gateway could not open".into());
-        return FORM_ERROR;
+    let mut window = match context.prompt.open_window(&address.unwrap_or_default()) {
+        Ok(window) => window,
+        Err(problem) => {
+            context.failure = Some(problem);
+            return FORM_ERROR;
+        }
     };
     while !context.remote.was_stopped() {
         let page = match window.next_page(WINDOW_TURN) {

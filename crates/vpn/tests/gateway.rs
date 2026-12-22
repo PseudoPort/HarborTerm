@@ -65,14 +65,18 @@ impl Prompt for Answers {
         certificate.fingerprint == self.trusted
     }
 
-    fn open_browser(&mut self, address: &str) {
+    fn open_browser(&mut self, address: &str) -> Result<(), String> {
         self.seen.lock().unwrap().pages.push(address.to_owned());
         let password = self.answers.pop_front().unwrap_or_default();
         let address = address.to_owned();
+        if password == "no browser" {
+            return Err(password);
+        }
         std::thread::spawn(move || sign_in_like_a_browser(&address, &password).map(drop));
+        Ok(())
     }
 
-    fn open_window(&mut self, address: &str) -> Option<Box<dyn SignInWindow>> {
+    fn open_window(&mut self, address: &str) -> Result<Box<dyn SignInWindow>, String> {
         self.seen.lock().unwrap().pages.push(address.to_owned());
         let first = WebPage {
             address: address.to_owned(),
@@ -89,7 +93,7 @@ impl Prompt for Answers {
                 .collect(),
             ..WebPage::default()
         });
-        Some(Box::new(Window([first].into_iter().chain(last).collect())))
+        Ok(Box::new(Window([first].into_iter().chain(last).collect())))
     }
 
     fn fill_in(&mut self, form: &Form) -> Option<Vec<Secret>> {
@@ -283,23 +287,23 @@ async fn signs_in_with_the_browser() {
     let gateway = TestGateway::start(0, rules).await.unwrap();
     let sign_in = |answers: &'static [&str]| attempt(&library, &gateway, gateway.port(), answers);
 
-    let attempt = sign_in(&["Staff", "correct"]).await;
-    assert_eq!(attempt.result.unwrap().network().addresses.len(), 1);
-    assert_eq!(gateway.sign_ins(), 1);
-    {
+    // For the second group, the library has to start over.
+    for (sign_ins, group) in [(1, ["Staff", "correct"]), (2, ["Admins", "correct"])] {
+        let attempt = attempt(&library, &gateway, gateway.port(), &group).await;
+        assert_eq!(attempt.result.unwrap().network().addresses.len(), 1);
+        assert_eq!(gateway.sign_ins(), sign_ins);
         let seen = attempt.seen.lock().unwrap();
         assert_eq!((seen.forms.len(), seen.pages.len()), (1, 1));
     }
 
     // Nobody waits for a browser after these.
-    let other_group = sign_in(&["Admins"]).await;
-    let Err(Error::SignIn(reason)) = &other_group.result else {
-        panic!("{:?}", other_group.result.err());
-    };
-    assert!(reason.contains("another group"), "{reason}");
-    assert!(other_group.seen.lock().unwrap().pages.is_empty());
     let cancelled = sign_in(&[]).await;
     assert!(matches!(cancelled.result, Err(Error::Cancelled)));
+    let failed = sign_in(&["Staff", "no browser"]).await;
+    let Err(Error::SignIn(reason)) = &failed.result else {
+        panic!("{:?}", failed.result.err());
+    };
+    assert_eq!(reason, "no browser");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -564,6 +568,12 @@ async fn a_new_certificate_is_a_question_for_the_person() {
     // The right gateway may still come back.
     assert_eq!(waiting.state, State::Reconnecting);
     assert!(waiting.session.is_some());
+
+    // Whoever gives up is back where they were.
+    let nothing = sign_in(&library, &gateway, cable.port(), &[]).1;
+    let cancelled = vpn.renew(|| nothing).await;
+    assert!(matches!(*cancelled.err().unwrap(), Error::Cancelled));
+    assert_eq!(vpn.report().borrow().problem, waiting.problem);
 
     let second = sign_in(&library, &gateway, cable.port(), &RIGHT).1;
     vpn.renew(|| second).await.unwrap();

@@ -120,6 +120,7 @@ struct Session {
     number: u64,
     stack: Stack,
     network: Arc<Network>,
+    line: watch::Receiver<Line>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -331,13 +332,16 @@ impl Shared {
         }
         inner.attempt = None;
         let is_on = inner.session.is_some();
+        // The old session still has the problem that the person looked at.
+        let session = inner.session.as_ref();
+        let is_suspicious = session.is_some_and(|old| *old.line.borrow() == Line::Suspicious);
         self.report.send_modify(|report| {
             report.renewing = false;
             if !is_on {
                 report.state = State::Off;
             }
             report.problem = match error {
-                Error::Cancelled => None,
+                Error::Cancelled => is_suspicious.then(|| STRANGER.into()),
                 _ => Some(error.to_string()),
             };
         });
@@ -351,6 +355,7 @@ impl Shared {
             until: connection.until().map(seconds),
             addresses: network.addresses.iter().map(ToString::to_string).collect(),
         };
+        let line = connection.line();
         let (stop, stopped) = oneshot::channel();
         let mut inner = self.lock();
         inner.attempt = None;
@@ -362,6 +367,7 @@ impl Shared {
             number,
             stack: stack.clone(),
             network: Arc::new(network),
+            line,
             stop,
             task,
         });

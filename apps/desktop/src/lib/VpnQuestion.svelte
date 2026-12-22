@@ -61,6 +61,17 @@
       <input type="checkbox" bind:checked={sure} />
       {hasChanged ? "I know why it has changed" : "I have compared it"}
     </label>
+  {:else if question.kind === "web"}
+    <p role="status">
+      {#if question.inWindow}
+        Sign in at {question.host} in the window that has just opened. The app goes on by itself
+        after that. If the window stays empty, this computer cannot reach that page or does not trust
+        its certificate.
+      {:else}
+        Sign in at {question.host} in your browser. The app goes on by itself after that.
+      {/if}
+    </p>
+    {#if question.problem}<p class="danger" role="alert">{question.problem}</p>{/if}
   {:else}
     {#if question.message}<p class="message">{question.message}</p>{/if}
     {#each question.fields as field, index (index)}
@@ -96,6 +107,10 @@
     <button type="button" class="button" onclick={() => onanswer(null)}>Cancel</button>
     {#if question.kind === "certificate"}
       <button type="submit" class="button danger" disabled={!sure}>Trust this gateway</button>
+    {:else if question.kind === "web"}
+      <button type="submit" class="button">
+        {question.inWindow ? "Show the window" : "Open the page again"}
+      </button>
     {:else}
       <button type="submit" class="button main">Continue</button>
     {/if}

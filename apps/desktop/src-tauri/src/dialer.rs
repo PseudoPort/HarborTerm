@@ -231,11 +231,15 @@ mod tests {
     use harborterm_ssh::{Direct, Form, HostKey, KnownHosts, Link, Prompt, Secret, Target};
     use harborterm_store::{Store, VpnProfile};
     use harborterm_test_ssh_server::TestServer;
-    use harborterm_test_vpn_gateway::{HOST, Rules, TestGateway, USER};
+    use harborterm_test_vpn_gateway::{
+        HOST, Rules, TestGateway, USER, WebSignIn, sign_in_like_a_browser,
+    };
+    use tauri::Url;
     use tauri::ipc::{Channel, InvokeResponseBody};
 
     use super::*;
     use crate::pane::Answer;
+    use crate::web::{Opened, Web};
 
     /// Somebody who wants to open a host, and picks this VPN for it when asked.
     #[derive(Default)]
@@ -274,6 +278,27 @@ mod tests {
         host: TestServer,
         vpns: Arc<Vpns>,
         vpn: i64,
+        browser: Arc<Browser>,
+    }
+
+    /// Shows a page at once, but the person only signs in on the second one.
+    #[derive(Default)]
+    struct Browser(Mutex<Vec<Url>>);
+
+    impl Web for Browser {
+        fn open_browser(&self, address: &Url) -> Result<(), String> {
+            let mut pages = lock(&self.0);
+            pages.push(address.clone());
+            if pages.len() == 2 {
+                let address = address.to_string();
+                std::thread::spawn(move || sign_in_like_a_browser(&address, "correct").map(drop));
+            }
+            Ok(())
+        }
+
+        fn open_window(&self, _: &Url, _: &str) -> Result<Opened, String> {
+            Err("there is no window in a test".into())
+        }
     }
 
     impl World {
@@ -305,19 +330,21 @@ mod tests {
             };
             let vpn = store.save_vpn(profile).unwrap().id.unwrap();
             let known_hosts = Arc::new(KnownHosts::new(folder.path().join("known"), None));
-            let vpns = Arc::new(Vpns::new(store, known_hosts));
+            let browser = Arc::<Browser>::default();
+            let vpns = Arc::new(Vpns::new(store, known_hosts, browser.clone()));
             let world = Self {
                 folder,
                 gateway,
                 host,
                 vpns,
                 vpn,
+                browser,
             };
             world.answer_with("correct");
             Some(world)
         }
 
-        /// Stands in for the page.
+        /// Stands in for the page. Without a password, the person gives up.
         fn answer_with(&self, password: &'static str) {
             let vpns = Arc::downgrade(&self.vpns);
             let vpn = self.vpn;
@@ -326,7 +353,12 @@ mod tests {
                     return Ok(());
                 };
                 let event: serde_json::Value = serde_json::from_str(&event).unwrap();
-                if let Some(question) = event["question"]["question"].as_u64() {
+                let question = &event["question"];
+                if let Some(number) = question["question"].as_u64() {
+                    if question["kind"] == "web" && number > 1 && !password.is_empty() {
+                        // One click is enough to open the page again.
+                        return Ok(());
+                    }
                     let vpns = vpns.clone();
                     let answer = Answer {
                         values: vec![USER.into(), password.into()],
@@ -334,7 +366,8 @@ mod tests {
                     };
                     tokio::spawn(async move {
                         let live = vpns.upgrade().and_then(|vpns| vpns.find(vpn)).unwrap();
-                        live.answer(question as u32, Some(answer));
+                        let answer = (!password.is_empty()).then_some(answer);
+                        live.answer(number as u32, answer);
                     });
                 }
                 Ok(())
@@ -538,5 +571,32 @@ mod tests {
         closed.expect("the ports stay open").unwrap();
         let late = tokio::net::TcpStream::connect(("127.0.0.1", forward)).await;
         assert!(late.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_person_signs_in_with_the_browser() {
+        let rules = Rules {
+            web: Some(WebSignIn::Browser),
+            ..Rules::default()
+        };
+        let Some(world) = World::with(&[], rules).await else {
+            return;
+        };
+        let live = world.vpns.live(&world.vpns.store.vpn(world.vpn).unwrap());
+        let live = live.unwrap();
+        let connect = || timeout(PATIENCE, world.vpns.connect(&live));
+        connect().await.expect("nobody signs in").unwrap();
+        let pages = std::mem::take(&mut *lock(&world.browser.0));
+        assert_eq!(pages.len(), 2, "the button opens the same page again");
+        assert_eq!(pages[0], pages[1]);
+
+        // Nothing in the library waits for this answer, but it still counts.
+        live.switch_off().await;
+        world.answer_with("");
+        let result = connect().await.expect("the sign-in goes on");
+        let error = result.err().unwrap();
+        assert!(matches!(*error, harborterm_vpn::Error::Cancelled));
+        assert!(live.needs_person(&error));
+        assert_eq!(world.gateway.sign_ins(), 1);
     }
 }

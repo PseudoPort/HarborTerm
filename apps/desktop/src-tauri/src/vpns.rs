@@ -20,6 +20,7 @@ use crate::dialer::Nearby;
 use crate::pane::Answer;
 use crate::questions::{Learned, Question, Questions, SignIn, keychain_name};
 use crate::sharing::{PortReport, Sharing, Way};
+use crate::web::Web;
 
 /// How long a gateway may take to hear that we leave.
 const GOODBYE: Duration = Duration::from_secs(2);
@@ -28,6 +29,7 @@ pub struct Vpns {
     pub(crate) store: Arc<Store>,
     pub(crate) known_hosts: Arc<KnownHosts>,
     pub(crate) nearby: Mutex<Nearby>,
+    web: Arc<dyn Web>,
     live: Mutex<HashMap<i64, Arc<Live>>>,
     library: Mutex<Option<Arc<Library>>>,
     events: Mutex<Option<Channel<InvokeResponseBody>>>,
@@ -71,11 +73,12 @@ fn options(profile: &VpnProfile) -> Options {
 }
 
 impl Vpns {
-    pub fn new(store: Arc<Store>, known_hosts: Arc<KnownHosts>) -> Self {
+    pub fn new(store: Arc<Store>, known_hosts: Arc<KnownHosts>, web: Arc<dyn Web>) -> Self {
         Self {
             store,
             known_hosts,
             nearby: Mutex::default(),
+            web,
             live: Mutex::default(),
             library: Mutex::default(),
             events: Mutex::default(),
@@ -152,8 +155,11 @@ impl Vpns {
             protocol: profile.protocol,
         };
         let sign_in = SignIn::new(live.questions.clone());
-        let prompt = sign_in.prompt(self.store.clone(), profile);
-        let result = connect(library, &gateway, prompt).await;
+        let prompt = sign_in.prompt(self.store.clone(), profile, self.web.clone());
+        let result = tokio::select! {
+            result = connect(library, &gateway, prompt) => result,
+            () = sign_in.cancelled() => Err(Error::Cancelled),
+        };
         let learned = sign_in.learned();
         live.was_reached
             .store(learned.was_reached, Ordering::Relaxed);
