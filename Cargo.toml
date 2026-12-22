@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+repository = "https://github.com/PseudoPort/HarborTerm"
+publish = false
+
+[workspace.dependencies]
+harborterm-core = { path = "crates/core" }
+ipnet = "2"
+serde = { version = "1", features = ["derive"] }
+tauri = "2.13"
+tauri-build = "2.8"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

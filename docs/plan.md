@@ -253,15 +253,22 @@ flowchart LR
 
 ### Setup on Windows, without administrator rights
 
-These steps are not tested end to end yet. M0 does that and corrects them here. [Scoop](https://scoop.sh) installs everything into your own user folder:
+[Scoop](https://scoop.sh) installs everything into your own user folder:
 
 ```powershell
 scoop install git nodejs mingw-mstorsjo-llvm-ucrt rustup-gnu
 rustup set default-host x86_64-pc-windows-gnullvm
-rustup default stable
 ```
 
-This route avoids Microsoft's compiler. Rust [supports it](https://doc.rust-lang.org/nightly/rustc/platform-support/windows-gnullvm.html), but Tauri tests mainly with Microsoft's compiler, so M0 proves it before we rely on it. If it fails, [cargo-xwin](https://github.com/rust-cross/cargo-xwin) can fetch Microsoft's libraries without an installer once you accept their license.
+Open a new terminal in this folder and install the Rust version that the repository pins:
+
+```powershell
+rustup toolchain install
+```
+
+This route avoids Microsoft's compiler. M0 proved it on Windows 11 as a standard user: the app builds, opens its window, and the screens talk to the Rust core. Rust [supports this route](https://doc.rust-lang.org/nightly/rustc/platform-support/windows-gnullvm.html), but Tauri tests mainly with Microsoft's compiler, so an update can still break it. If that happens, [cargo-xwin](https://github.com/rust-cross/cargo-xwin) can fetch Microsoft's libraries without an installer once you accept their license.
+
+Without Microsoft's compiler the app needs `WebView2Loader.dll` next to `harborterm-desktop.exe`. The build puts it there, and the installer has to include it.
 
 ### Setup on a Mac
 
@@ -296,7 +303,7 @@ The gateway is the one risk that can change the plan, which is why M1 comes so e
 | A gateway refuses OpenConnect | No VPN inside the app for that gateway | Test it in M1. SSH and SFTP do not depend on it, so the app still works on top of the company's own VPN client |
 | The app picks the wrong route | A sign-in could reach a stranger's server that has the same address | The saved host key must match before any password is sent, and Advanced can fix the route |
 | Company policy | A second VPN client may not be allowed, even if it works | Ask the IT team before the first sign-in with a company account |
-| The compiler route without Microsoft's tools breaks Tauri | No Windows builds without administrator rights | Prove it in M0. Fall back to cargo-xwin or GitHub Actions |
+| An update breaks the compiler route without Microsoft's tools | No Windows builds without administrator rights | It works since M0, and versions are pinned. Fall back to cargo-xwin or GitHub Actions |
 | iOS pauses apps in the background | The system [may close a paused app's connections](https://developer.apple.com/library/archive/technotes/tn2277/_index.html) | Reconnect on return and reattach `tmux` |
 | Terminal typing on phones | xterm.js still has open bugs with Android keyboards | Our own key bar and text field, tested first in M6 |
 | Apple account | Free installs [expire after 7 days](https://developer.apple.com/support/compare-memberships/) | A paid Apple developer account before M7 |

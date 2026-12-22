@@ -2,7 +2,7 @@
 
 HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnect VPN built in, which comes on only when a host needs it.
 
-> **Status: planning.** There is nothing to download yet. The [build plan](docs/plan.md) shows what gets built first.
+> **Status: early development.** There is nothing to download yet. The app opens a window and reads an address, but it does not connect to anything so far. The [build plan](docs/plan.md) shows what comes next.
 
 ![HarborTerm drawn as a harbor. SSH and SFTP tabs are boats. The dialer sends them straight to your servers, or through the VPN tunnel to the servers behind it.](docs/images/system-map.png)
 
@@ -27,6 +27,18 @@ Windows and macOS come first, then Android and iOS.
 | ![A small window with one address field. A line under it says that the host goes through the Office VPN](docs/wireframes/10-add-a-host.png) | ![A host that does not answer, with a choice between two VPNs and another direct try](docs/wireframes/11-host-that-does-not-answer.png) |
 
 The other screens are in [docs/wireframes](docs/wireframes).
+
+## Run it from the source
+
+Set up [Windows](docs/plan.md#setup-on-windows-without-administrator-rights) or a [Mac](docs/plan.md#setup-on-a-mac) first. Then, from this folder:
+
+```bash
+cd apps/desktop
+npm install
+npm run tauri dev
+```
+
+`cargo test` in this folder runs the tests.
 
 ## Built with
 

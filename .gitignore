@@ -1,6 +1,9 @@
 # Rust
 target/
 
+# Written again by every Tauri build
+apps/desktop/src-tauri/gen/schemas/
+
 # JavaScript
 node_modules/
 dist/

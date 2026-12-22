@@ -1,0 +1,7 @@
+# The same compiler on every machine. No host is named here on purpose:
+# Windows without Microsoft's compiler uses x86_64-pc-windows-gnullvm, which is
+# set once with `rustup set default-host`, and a Mac uses its own.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

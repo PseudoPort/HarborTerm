@@ -1,0 +1,28 @@
+[package]
+name = "harborterm-desktop"
+description = "HarborTerm desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+default-run = "harborterm-desktop"
+
+# Android and iOS need "staticlib" and "cdylib" here later. They stay out for
+# now, because a cdylib of this size can break the Windows link without
+# Microsoft's compiler.
+[lib]
+name = "harborterm_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+harborterm-core.workspace = true
+serde.workspace = true
+tauri.workspace = true
+
+[lints]
+workspace = true
