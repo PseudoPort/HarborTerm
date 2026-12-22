@@ -4,22 +4,23 @@
   import { onMount } from "svelte";
   import type { Answer, VpnQuestion } from "./api";
 
-  let {
-    question,
-    focus,
-    onanswer,
-  }: { question: VpnQuestion; focus: boolean; onanswer: (answer: Answer | null) => void } = $props();
+  let props: {
+    question: VpnQuestion;
+    focus: boolean;
+    onanswer: (answer: Answer | null) => void;
+  } = $props();
 
   const id = $props.id();
   let form: HTMLFormElement;
-  // The form is made anew for each question.
+  // The form is made anew for each question, and the old one must not look at
+  // the next question.
   // svelte-ignore state_referenced_locally
+  const { question, focus, onanswer } = props;
   let values = $state(
     question.kind === "signIn"
       ? question.fields.map(({ value, choices }) => value || (choices[0]?.name ?? ""))
       : [],
   );
-  // svelte-ignore state_referenced_locally
   let remember = $state(question.kind === "signIn" && question.remembered);
   let sure = $state(false);
 
@@ -44,7 +45,7 @@
   onkeydown={(event) => event.key === "Escape" && onanswer(null)}
 >
   {#if question.kind === "certificate"}
-    {const { host, fingerprint, problem, hasChanged } = $derived(question)}
+    {const { host, fingerprint, problem, hasChanged } = question}
     <p class={{ danger: hasChanged }}>
       {#if hasChanged}
         The certificate of {host} is not the one that you accepted before. Somebody else may answer

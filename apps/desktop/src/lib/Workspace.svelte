@@ -652,8 +652,11 @@
     {#if topVpn !== null && vpns.isOn(topVpn)}
       {const profile = $derived(vpns.find(topVpn))}
       <span class="end">
-        {vpnTabs}
-        {vpnTabs === 1 ? "tab uses" : "tabs use"} a VPN. {profile?.name}:
+        {#if vpnTabs > 0}
+          {vpnTabs}
+          {vpnTabs === 1 ? "tab uses" : "tabs use"} a VPN.
+        {/if}
+        {profile?.name}:
         {vpns.report(topVpn).session?.addresses[0]}{profile?.socks
           ? `, SOCKS5 on 127.0.0.1:${profile.socksPort}`
           : ""}

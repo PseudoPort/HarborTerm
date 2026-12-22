@@ -223,7 +223,7 @@
 
     <section>
       <h2>Share with other programs</h2>
-      <p>The ports are open on this computer only, and only while the VPN is on.</p>
+      <p class="above">The ports are open on this computer only, and only while the VPN is on.</p>
       <Switch
         label="SOCKS5 proxy on 127.0.0.1:{vpn.socksPort}"
         hint="For a browser or a database tool"
@@ -247,12 +247,12 @@
       {#if vpn.forwards.length > 0}
         <table>
           <thead>
-            <tr><th>Port on this computer</th><th>Goes to</th><td></td></tr>
+            <tr><th>Port here</th><th>Goes to</th><td></td></tr>
           </thead>
           <tbody>
             {#each vpn.forwards as forward, index (forward.port)}
               <tr>
-                <td class="mono">127.0.0.1:{forward.port}</td>
+                <td class="mono">{forward.port}</td>
                 <td class="mono">
                   {forward.host}:{forward.hostPort}
                   {#if portProblem(forward.port)}
@@ -314,10 +314,10 @@
 
 <style>
   .panel {
+    flex: 1 0 auto;
     display: grid;
     align-content: start;
     gap: 14px;
-    min-height: 100%;
     padding: 20px;
     background: var(--side);
   }
@@ -355,6 +355,10 @@
   p {
     color: var(--ink-soft);
     overflow-wrap: anywhere;
+  }
+
+  .above {
+    margin-bottom: 10px;
   }
 
   .bad {
