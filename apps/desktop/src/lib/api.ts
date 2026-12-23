@@ -235,6 +235,10 @@ export type VpnQuestion =
       question: number;
       message: string | null;
       problem: string | null;
+      /** What the gateway did until the problem came. */
+      steps: string[];
+      /** The group that the person has picked before. Only with a problem. */
+      group: string | null;
       fields: VpnField[];
       /** False for a code that works only once. */
       canRemember: boolean;

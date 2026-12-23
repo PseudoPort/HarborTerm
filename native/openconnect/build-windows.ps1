@@ -49,7 +49,7 @@ if (-not (Test-Path $stamp) -or (Get-FileHash $stamp).Hash -ne (Get-FileHash $li
     Copy-Item $list $stamp
 }
 
-# 2. OpenConnect itself, with our patch
+# 2. OpenConnect itself, with our patches
 $version = '9.21'
 $tarball = Get-CheckedFile "https://www.infradead.org/openconnect/download/openconnect-$version.tar.gz" `
     '5B32369467DB6E5F317AA1ED12CFCBB81ED00BDBC765450B6BFCBDC300944A58'

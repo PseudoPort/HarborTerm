@@ -144,11 +144,13 @@ The VPN panel works since M4. A host behind a VPN switches it on by itself, and 
 | App held still for four and a half minutes without a network, like in a sleeping computer | The same terminal carries on within a second after the network is back |
 | Gateway with a time limit | The app warns you first. After the new sign-in the terminal opens again |
 | Gateway with a new certificate | Gets nothing until you accept it |
-| Gateway that says no without a sign-in form | The app names the likely cause. It also shows the steps, without the address, the user name or the password, so you can send them to somebody |
+| Gateway that says no | The app shows the gateway's own reason and what you can do. It also shows the steps, without the address, the user name or the password, so you can send them to somebody |
+| Gateway with several groups | The group that the gateway takes by default is picked for you, and you can take another |
+| Gateway that hides the field for a one-time code from VPN programs | The app shows the field |
 | Other programs through SOCKS5 or a forwarded port | Work, and the ports close with the VPN |
 | Windows | The automatic tests with the real OpenConnect pass on GitHub Actions. The panel itself was not tried yet |
 | A computer that really sleeps | Not tested yet |
-| A company gateway | The first one gave no sign-in form. The cause is still open |
+| A company gateway | The Mac app signs in to an AnyConnect gateway of a company. SSH through it was not tried yet |
 
 To try it on your own computer, start a host and a gateway in two terminals:
 
@@ -429,6 +431,8 @@ Install the full Xcode from the App Store for iOS, then:
 ```bash
 brew install rustup node openconnect
 ```
+
+The tests of the VPN need our own OpenConnect. `native/openconnect/build-macos.sh` builds it in half a minute.
 
 ### Repository layout
 

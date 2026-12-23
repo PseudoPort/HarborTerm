@@ -3,6 +3,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Answer, VpnQuestion } from "./api";
+  import SignInSteps from "./SignInSteps.svelte";
 
   let props: {
     question: VpnQuestion;
@@ -95,7 +96,14 @@
         {/if}
       </div>
     {/each}
-    {#if question.problem}<p class="danger" role="alert">{question.problem}</p>{/if}
+    {#if question.problem}
+      <p class="danger" role="alert">The gateway says: {question.problem}</p>
+      <p>
+        {#if question.group}You are signing in to the group {question.group}.{/if}
+        A few wrong tries can lock your account.
+      </p>
+      <SignInSteps steps={question.steps} />
+    {/if}
     {#if question.canRemember}
       <label class="check">
         <input type="checkbox" bind:checked={remember} />

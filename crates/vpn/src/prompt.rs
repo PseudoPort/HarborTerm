@@ -70,6 +70,9 @@ pub struct Form {
     pub message: Option<String>,
     pub error: Option<String>,
     pub fields: Vec<Field>,
+    /// What the gateway did until it refused the answer before, for the person
+    /// to show to somebody. Empty without an error.
+    pub steps: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +94,8 @@ pub enum FieldKind {
 pub struct Choice {
     pub name: String,
     pub label: String,
+    /// The one that the gateway takes when the person does not pick another.
+    pub is_usual: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

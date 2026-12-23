@@ -34,6 +34,8 @@ async fn main() -> Result<(), Error> {
         password: std::env::var("HARBORTERM_VPN_PASSWORD")?,
         code: std::env::var("HARBORTERM_VPN_CODE").ok(),
         groups: groups.split_terminator(',').map(Into::into).collect(),
+        usual_group: std::env::var("HARBORTERM_VPN_USUAL_GROUP").ok(),
+        has_hidden_code: std::env::var_os("HARBORTERM_VPN_HIDDEN_CODE").is_some(),
         time_limit: minutes.map(|minutes: u64| Duration::from_secs(60 * minutes)),
         web: match std::env::var("HARBORTERM_VPN_WEB").as_deref() {
             Ok("browser") => Some(WebSignIn::Browser),

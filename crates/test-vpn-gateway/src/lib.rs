@@ -49,6 +49,10 @@ pub struct Rules {
     pub code: Option<String>,
     /// With more than one, the gateway asks for the group first.
     pub groups: Vec<String>,
+    /// The group that it has marked for somebody who does not pick one.
+    pub usual_group: Option<String>,
+    /// The field for the code is hidden, as on a page for browsers.
+    pub has_hidden_code: bool,
     /// How long a session may last. The gateway says so at the start.
     pub time_limit: Option<Duration>,
     /// Ports of the host behind the gateway, and where on this computer the
@@ -70,8 +74,10 @@ pub enum Refusal {
     WebPage(&'static str),
     /// It has only a page for browsers, and an error for VPN programs.
     NotForPrograms,
-    /// It says so after the password.
-    AfterPassword,
+    /// It ends the sign-in after the password, with these words or none.
+    AfterPassword(&'static str),
+    /// It wants to check the computer with a program of Cisco.
+    Scan,
     /// It wants to see a certificate of the client.
     Certificate,
 }
@@ -284,9 +290,19 @@ impl Refusal {
                 Some("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno".into())
             }
             Self::NotForPrograms => Some(web_page()),
-            Self::AfterPassword => {
+            Self::AfterPassword(words) => {
                 let is_answer = request.body.contains("type=\"auth-reply\"");
-                is_answer.then(|| complete("Login failed."))
+                is_answer.then(|| match words {
+                    "" => found("text/xml", &sign_in::page("complete", "")),
+                    words => complete(words),
+                })
+            }
+            Self::Scan => {
+                let scan = "<auth id=\"main\"/><host-scan><host-scan-ticket>1</host-scan-ticket>\
+                    <host-scan-token>2</host-scan-token>\
+                    <host-scan-base-uri>/scan</host-scan-base-uri>\
+                    <host-scan-wait-uri>/wait</host-scan-wait-uri></host-scan>";
+                Some(found("text/xml", &sign_in::page("auth-request", scan)))
             }
             Self::Certificate if request.body.contains("client-cert-fail") => {
                 Some(complete("Certificate Validation Failure"))

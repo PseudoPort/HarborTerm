@@ -51,6 +51,10 @@ pub enum What {
     SignIn {
         message: Option<String>,
         problem: Option<String>,
+        /// What the gateway did until the problem came.
+        steps: Vec<String>,
+        /// The group that the person has picked before.
+        group: Option<String>,
         fields: Vec<Input>,
         /// One of the fields is a password that stays the same.
         can_remember: bool,
@@ -176,6 +180,7 @@ impl SignIn {
             web,
             filled_in: Vec::new(),
             password_form: None,
+            group: None,
         })
     }
 
@@ -227,6 +232,8 @@ struct Answers {
     /// comes back, the answer was wrong.
     filled_in: Vec<String>,
     password_form: Option<PasswordForm>,
+    /// The name of the group that the person sees.
+    group: Option<String>,
 }
 
 /// The form that asks for the password that stays the same. A later one asks
@@ -255,12 +262,17 @@ impl Answers {
         is_again.then_some(place)
     }
 
-    fn remember(&self, form: &Form, values: &[Secret]) {
+    fn remember(&mut self, form: &Form, values: &[Secret]) {
         let mut learned = lock(&self.learned);
         let mut has_user = false;
         for (field, value) in form.fields.iter().zip(values) {
             match &field.kind {
-                FieldKind::Choice(_) => learned.group = Some(value.to_string()),
+                FieldKind::Choice(choices) => {
+                    let mut choices = choices.iter();
+                    let picked = choices.find(|choice| choice.name == **value);
+                    self.group = picked.map(|choice| choice.label.clone());
+                    learned.group = Some(value.to_string());
+                }
                 FieldKind::Text if !has_user => {
                     has_user = true;
                     learned.user = Some(value.to_string());
@@ -361,7 +373,10 @@ impl Prompt for Answers {
             .collect();
 
         let is_new = |field: &Field| !self.filled_in.contains(&field.name);
+        // Without a field, the gateway can still have something to say.
+        let is_silent = !form.fields.is_empty() || form.message.is_none();
         if form.error.is_none()
+            && is_silent
             && form.fields.iter().all(is_new)
             && let Some(values) = known.iter().cloned().collect::<Option<Vec<_>>>()
         {
@@ -384,14 +399,22 @@ impl Prompt for Answers {
                     .collect(),
                 _ => Vec::new(),
             },
-            value: match value {
-                Some(value) if field.kind != FieldKind::Password => value.to_string(),
+            value: match (&field.kind, value) {
+                (FieldKind::Password, _) => String::new(),
+                (_, Some(value)) => value.to_string(),
+                (FieldKind::Choice(choices), None) => {
+                    let mut choices = choices.iter();
+                    let usual = choices.find(|choice| choice.is_usual);
+                    usual.map(|usual| usual.name.clone()).unwrap_or_default()
+                }
                 _ => String::new(),
             },
         });
         let what = What::SignIn {
             message: form.message.clone().or_else(|| form.banner.clone()),
             problem: form.error.clone(),
+            steps: form.steps.clone(),
+            group: form.error.as_ref().and(self.group.clone()),
             fields: inputs.collect(),
             can_remember: password.is_some(),
             remembered: saved.is_some(),
@@ -417,6 +440,7 @@ impl Prompt for Answers {
         }
         Some(values)
     }
+
     fn open_browser(&mut self, address: &str) -> Result<(), String> {
         // A new try would open the page over and over.
         lock(&self.learned).was_reached = true;
@@ -444,5 +468,124 @@ impl Prompt for Answers {
             None
         });
         Ok(window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use harborterm_vpn::Choice;
+    use tauri::Url;
+
+    use super::*;
+
+    struct NoWeb;
+
+    impl Web for NoWeb {
+        fn open_browser(&self, _: &Url) -> Result<(), String> {
+            Err("there is no browser in a test".into())
+        }
+
+        fn open_window(&self, _: &Url, _: &str) -> Result<Opened, String> {
+            Err("there is no window in a test".into())
+        }
+    }
+
+    /// Fills in the forms one after the other. The person changes nothing.
+    /// Returns what they saw, and what the gateway got for each form.
+    fn sign_in(group: &str, forms: Vec<Form>) -> (Vec<What>, Vec<Vec<String>>) {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&folder.path().join("hosts.db")).unwrap());
+        let profile = VpnProfile {
+            group: group.into(),
+            ..VpnProfile::default()
+        };
+        let questions = Arc::<Questions>::default();
+        let sign_in = SignIn::new(questions.clone());
+        let mut prompt = sign_in.prompt(store, profile, Arc::new(NoWeb));
+        let gateway = std::thread::spawn(move || {
+            let answers = forms.iter().map(|form| {
+                let answer = prompt.fill_in(form).unwrap();
+                answer.iter().map(|value| value.to_string()).collect()
+            });
+            answers.collect::<Vec<Vec<String>>>()
+        });
+        let mut seen = Vec::new();
+        while !gateway.is_finished() {
+            let shown = questions.shown().borrow().clone();
+            let Some(Question { question, what }) = shown else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            let What::SignIn { fields, .. } = &what else {
+                panic!("{what:?}")
+            };
+            let answer = Answer {
+                values: fields.iter().map(|field| field.value.clone()).collect(),
+                ..Answer::default()
+            };
+            seen.push(what);
+            questions.answer(question, Some(answer));
+        }
+        (seen, gateway.join().unwrap())
+    }
+
+    fn groups() -> Form {
+        let choice = |name: &str, is_usual| Choice {
+            name: name.into(),
+            label: format!("{name} group"),
+            is_usual,
+        };
+        Form {
+            fields: vec![Field {
+                name: "group_list".into(),
+                label: "GROUP:".into(),
+                kind: FieldKind::Choice(vec![choice("guests", false), choice("staff", true)]),
+            }],
+            ..Form::default()
+        }
+    }
+
+    #[test]
+    fn the_usual_group_of_the_gateway_comes_first() {
+        let (seen, answers) = sign_in("", vec![groups()]);
+        assert_eq!((seen.len(), &answers), (1, &vec![vec!["staff".to_owned()]]));
+        // Without a question, because the person has already named another one.
+        let (seen, answers) = sign_in("guests", vec![groups()]);
+        assert_eq!(
+            (seen.len(), &answers),
+            (0, &vec![vec!["guests".to_owned()]])
+        );
+    }
+
+    #[test]
+    fn a_refusal_shows_the_group_and_the_steps() {
+        let refused = Form {
+            error: Some("Login failed.".into()),
+            steps: vec!["a step".into()],
+            fields: vec![Field {
+                name: "username".into(),
+                label: "Username:".into(),
+                kind: FieldKind::Text,
+            }],
+            ..Form::default()
+        };
+        let (seen, _) = sign_in("staff", vec![groups(), refused]);
+        let [What::SignIn { steps, group, .. }] = seen.as_slice() else {
+            panic!("{seen:?}")
+        };
+        assert_eq!(steps, &["a step"]);
+        assert_eq!(group.as_deref(), Some("staff group"));
+    }
+
+    #[test]
+    fn a_page_without_fields_is_not_sent_back_unseen() {
+        let page = |message: Option<&str>| Form {
+            message: message.map(Into::into),
+            ..Form::default()
+        };
+        let (seen, answers) = sign_in("", vec![page(None), page(Some("Look at your phone"))]);
+        assert_eq!((seen.len(), answers.len()), (1, 2));
     }
 }

@@ -61,7 +61,12 @@ impl SignIn {
         if let Some(step) = text(body, "step") {
             // Every code works only once, also a wrong one.
             let known = self.half_done.remove(step);
-            if known && text(body, "password") == rules.code.as_deref() {
+            let name = if rules.has_hidden_code {
+                "challenge_code"
+            } else {
+                "password"
+            };
+            if known && text(body, name) == rules.code.as_deref() {
                 return done();
             }
             return (password_form(rules, body, Some("Wrong code.")), None);
@@ -76,7 +81,7 @@ impl SignIn {
         }
         let step = random_text();
         self.half_done.insert(step.clone());
-        (code_form(&step), None)
+        (code_form(rules, &step), None)
     }
 }
 
@@ -103,7 +108,7 @@ fn group_list(rules: &Rules, body: &str) -> String {
     if rules.groups.is_empty() {
         return String::new();
     }
-    let chosen = text(body, "group-select");
+    let chosen = text(body, "group-select").or(rules.usual_group.as_deref());
     let options = rules.groups.iter().map(|group| {
         let selected = if chosen == Some(group.as_str()) {
             " selected=\"true\""
@@ -165,16 +170,19 @@ fn password_form(rules: &Rules, body: &str, error: Option<&str>) -> String {
     )
 }
 
-fn code_form(step: &str) -> String {
+fn code_form(rules: &Rules, step: &str) -> String {
+    let field = if rules.has_hidden_code {
+        "<input type=\"hidden\" name=\"challenge_code\" value=\"0\"/>"
+    } else {
+        "<input type=\"password\" name=\"answer\" label=\"Code:\"/>"
+    };
     page(
         "auth-request",
         &format!(
             "<opaque is-for=\"sg\"><step>{step}</step></opaque>\
              <auth id=\"challenge\"><title>Login</title>\
              <message>Enter the code from your phone.</message>\
-             <form method=\"post\" action=\"/\">\
-             <input type=\"password\" name=\"answer\" label=\"Code:\"/>\
-             </form></auth>"
+             <form method=\"post\" action=\"/\">{field}</form></auth>"
         ),
     )
 }

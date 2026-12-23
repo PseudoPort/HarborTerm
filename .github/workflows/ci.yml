@@ -57,9 +57,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # The VPN tests and the finished app use the real library.
-      - name: Install OpenConnect
+      - name: Build OpenConnect for the Mac
         if: runner.os == 'macOS'
-        run: brew install openconnect
+        run: |
+          brew install openconnect pkgconf
+          native/openconnect/build-macos.sh
       - name: Look for a finished OpenConnect
         if: runner.os == 'Windows'
         id: openconnect
@@ -69,7 +71,7 @@ jobs:
             target/openconnect/bin
             target/openconnect/licenses
           key: openconnect-${{ hashFiles('native/openconnect/**') }}
-      - name: Build OpenConnect
+      - name: Build OpenConnect for Windows
         if: runner.os == 'Windows' && steps.openconnect.outputs.cache-hit != 'true'
         env:
           NAME: llvm-mingw-20261215-ucrt-x86_64

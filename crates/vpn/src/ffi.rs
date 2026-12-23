@@ -39,6 +39,10 @@ const SIGN_OF_LIFE: c_int = 20;
 const FIELD_TEXT: c_int = 1;
 const FIELD_PASSWORD: c_int = 2;
 const FIELD_SELECT: c_int = 3;
+const FIELD_HIDDEN: c_int = 4;
+/// Some gateways want a code on a page that was made for browsers, and the
+/// field for it only shows there.
+const HIDDEN_CODE: &str = "challenge_code";
 /// The library fills it in after a sign-in on a web page.
 const FIELD_WEB_TOKEN: c_int = 6;
 const FIELD_IGNORE: c_uint = 1;
@@ -487,9 +491,15 @@ impl Session {
         if unsafe { (functions.parse_url)(self.info, url.as_ptr()) } != 0 {
             return Err(Error::Gateway(self.reason()));
         }
+        // SAFETY: the library's own text, which never changes.
+        let version = unsafe { text((functions.get_version)()) };
+        let trail = Trail::new(&version.unwrap_or_default(), gateway.protocol);
         // The trail needs more detail than most logs.
-        // SAFETY: `info` is valid, and no callback runs now.
-        let level = unsafe { (*self.context).level };
+        // SAFETY: `context` is ours, and no callback runs now.
+        let level = unsafe {
+            (*self.context).trail = trail;
+            (*self.context).level
+        };
         let set_level = |level: Level| {
             // SAFETY: as above.
             unsafe { (functions.set_loglevel)(self.info, level as c_int) };
@@ -517,21 +527,13 @@ impl Session {
                     Some(failure) => failure,
                     None if context.form == FORM_CANCELLED => return Err(Error::Cancelled),
                     None => {
-                        let likely = context.trail.explain(gateway.protocol);
+                        let likely = context.trail.explain();
                         likely.unwrap_or_else(|| context.reason())
                     }
                 };
-                // SAFETY: the library's own text, which never changes.
-                let version = unsafe { text((functions.get_version)()) };
-                let first = format!(
-                    "OpenConnect {}, {}",
-                    version.unwrap_or_default(),
-                    crate::protocol_name(gateway.protocol).to_string_lossy()
-                );
-                let steps = [first].into_iter().chain(context.trail.lines());
                 Err(Error::SignIn {
                     reason,
-                    steps: steps.collect(),
+                    steps: context.trail.lines(),
                 })
             }
         }
@@ -770,6 +772,7 @@ impl Context {
                 message: text(raw.message),
                 error: text(raw.error),
                 fields: Vec::new(),
+                steps: Vec::new(),
             }
         };
 
@@ -780,14 +783,21 @@ impl Context {
             let mut is_new = false;
             if self.group.is_none() {
                 // SAFETY: a select field from the library.
-                let Some(group) = (unsafe { self.ask_group(&form, raw.group) }) else {
+                let mut choices = unsafe { choices(raw.group) };
+                let usual = usize::try_from(raw.group_selection).unwrap_or_default();
+                if let Some(usual) = choices.get_mut(usual) {
+                    usual.is_usual = true;
+                }
+                // SAFETY: as above.
+                let group = unsafe { self.ask_group(&form, field, choices.clone()) };
+                let Some(group) = group else {
                     return FORM_CANCELLED;
                 };
-                // SAFETY: as above.
-                let choices = unsafe { choices(raw.group) };
-                let selected = usize::try_from(raw.group_selection).unwrap_or_default();
-                let selected = choices.get(selected).map(|choice| choice.name.as_bytes());
-                is_new = selected != Some(group.as_bytes());
+                let mut usual = choices.iter().filter(|choice| choice.is_usual);
+                is_new = !usual.any(|usual| usual.name.as_bytes() == group.as_bytes());
+                if choices.len() > 1 {
+                    self.trail.group(!is_new);
+                }
                 self.group = Some(group);
             }
             if let Some(group) = &self.group {
@@ -815,13 +825,22 @@ impl Context {
                 continue;
             }
             has_web_page |= field.kind == FIELD_WEB_TOKEN;
+            // SAFETY: the texts belong to the form.
+            let (name, label) = unsafe { (text(field.name), text(field.label)) };
+            let name = name.unwrap_or_default();
+            if field.kind == FIELD_HIDDEN && name == HIDDEN_CODE {
+                form.fields.push(Field {
+                    name,
+                    label: "Code".into(),
+                    kind: FieldKind::Password,
+                });
+                fields.push(pointer);
+                continue;
+            }
             // SAFETY: the kind says which struct it is.
             let Some(kind) = (unsafe { field_kind(pointer) }) else {
                 continue;
             };
-            // SAFETY: the texts belong to the form.
-            let (name, label) = unsafe { (text(field.name), text(field.label)) };
-            let name = name.unwrap_or_default();
             form.fields.push(Field {
                 label: label.unwrap_or_else(|| name.clone()),
                 name,
@@ -843,6 +862,9 @@ impl Context {
             }
         }
         self.trail.form(&form);
+        if form.error.is_some() {
+            form.steps = self.trail.lines();
+        }
         let Some(answers) = self.prompt.fill_in(&form) else {
             return FORM_CANCELLED;
         };
@@ -864,13 +886,15 @@ impl Context {
     }
 
     /// # Safety
-    /// `group` is a valid select field.
-    unsafe fn ask_group(&mut self, form: &Form, group: *mut RawSelect) -> Option<CString> {
+    /// `group` is a valid field.
+    unsafe fn ask_group(
+        &mut self,
+        form: &Form,
+        group: *mut RawField,
+        choices: Vec<Choice>,
+    ) -> Option<CString> {
         // SAFETY: promised by the caller.
-        let (name, label, choices) = unsafe {
-            let field = &(*group).field;
-            (text(field.name), text(field.label), choices(group))
-        };
+        let (name, label) = unsafe { (text((*group).name), text((*group).label)) };
         let answer = match choices.as_slice() {
             [only] => Zeroizing::new(only.name.clone()),
             _ => {
@@ -918,6 +942,7 @@ unsafe fn choices(select: *mut RawSelect) -> Vec<Choice> {
                 Some(Choice {
                     label: text((*choice).label).unwrap_or_else(|| name.clone()),
                     name,
+                    is_usual: false,
                 })
             })
             .collect()

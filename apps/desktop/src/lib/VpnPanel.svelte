@@ -2,8 +2,8 @@
   import { connectVpn, disconnectVpn, type Host, type VpnProfile } from "./api";
   import { clock } from "./clock.svelte";
   import Icon from "./Icon.svelte";
+  import SignInSteps from "./SignInSteps.svelte";
   import Switch from "./Switch.svelte";
-  import { updates } from "./updates.svelte";
   import VpnQuestion from "./VpnQuestion.svelte";
   import { duration, explain, isToday, protocols, time, vpns } from "./vpns.svelte";
 
@@ -22,11 +22,9 @@
   let today = $derived(report.log.filter((entry) => isToday(entry.time)));
   let healed = $derived(today.filter(({ kind }) => kind === "back").length);
   let behind = $derived(hosts.filter((host) => vpns.behind.get(host.id ?? 0) === vpn.id));
-  let steps = $derived([`HarborTerm ${updates.app?.version ?? ""}`, ...report.steps].join("\n"));
   let known = $derived([...vpn.learned.domains, ...vpn.learned.networks]);
 
   let problem = $state("");
-  let copied = $state("");
   let network = $state("");
   let port = $state<number | null>(null);
   let goal = $state("");
@@ -40,15 +38,6 @@
     } catch (error) {
       problem = String(error);
       return false;
-    }
-  }
-
-  async function copySteps() {
-    try {
-      await navigator.clipboard.writeText(steps);
-      copied = steps;
-    } catch (error) {
-      problem = String(error);
     }
   }
 
@@ -127,17 +116,7 @@
     <div class="note bad">
       <p role="alert">Not connected: {report.problem}.</p>
       {#if report.steps.length > 0}
-        <details>
-          <summary>Steps of this sign-in</summary>
-          <pre class="mono">{steps}</pre>
-          <p>
-            They leave out the address, your user name and your password, so you can send them to
-            somebody who helps you.
-          </p>
-        </details>
-        <button type="button" class="button" onclick={copySteps}>
-          {copied === steps ? "Copied" : "Copy the steps"}
-        </button>
+        <SignInSteps steps={report.steps} />
       {/if}
     </div>
   {/if}
@@ -415,19 +394,9 @@
     color: inherit;
   }
 
-  details {
-    margin-top: 10px;
-  }
-
-  summary {
-    cursor: pointer;
-  }
-
-  pre {
-    margin: 8px 0;
-    font-size: 13px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+  .note.bad {
+    display: grid;
+    gap: 10px;
   }
 
   dl {

@@ -265,14 +265,71 @@ async fn asks_for_the_group_and_then_for_the_code() {
     let [group, first, second, code] = forms.as_slice() else {
         panic!("{forms:?}")
     };
-    assert!(matches!(&group.fields[0].kind, FieldKind::Choice(groups) if groups.len() == 2));
+    let FieldKind::Choice(groups) = &group.fields[0].kind else {
+        panic!("{group:?}")
+    };
+    let groups: Vec<_> = groups
+        .iter()
+        .map(|g| (g.name.as_str(), g.is_usual))
+        .collect();
+    assert_eq!(groups, [("Staff", true), ("Guests", false)]);
     assert_eq!(first.error, None);
     assert_eq!(second.error.as_deref(), Some("Login failed."));
+    assert_eq!(first.steps, [""; 0]);
+    assert_eq!(
+        second.steps[1..],
+        [
+            "POST /, 200, text/xml",
+            "Form: 0 text, 0 password, 1 of 2 to pick",
+            "Another group than the usual one",
+            "POST /, 200, text/xml",
+            "Form: 1 text, 1 password",
+            "POST /, 200, text/xml",
+            "Form: 1 text, 1 password, with the error \"login failed\"",
+        ]
+    );
     assert_eq!(
         code.message.as_deref(),
         Some("Enter the code from your phone.")
     );
     assert_eq!(gateway.sign_ins(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn knows_the_usual_group_and_shows_a_hidden_code() {
+    let Some(library) = library() else { return };
+    let gateway = TestGateway::start(
+        0,
+        Rules {
+            code: Some("123456".into()),
+            groups: vec!["Staff".into(), "Guests".into(), "Admins".into()],
+            usual_group: Some("Guests".into()),
+            has_hidden_code: true,
+            ..rules()
+        },
+    )
+    .await
+    .unwrap();
+    let answers = ["Guests", USER, "correct", "123456"];
+    let Attempt { result, seen } = attempt(&library, &gateway, gateway.port(), &answers).await;
+    result.unwrap().disconnect().await;
+
+    let forms = &seen.lock().unwrap().forms;
+    let [group, _, code] = forms.as_slice() else {
+        panic!("{forms:?}")
+    };
+    let FieldKind::Choice(groups) = &group.fields[0].kind else {
+        panic!("{group:?}")
+    };
+    let usual = groups.iter().filter(|group| group.is_usual);
+    assert_eq!(usual.map(|g| &g.name).collect::<Vec<_>>(), ["Guests"]);
+    let [field] = code.fields.as_slice() else {
+        panic!("{code:?}")
+    };
+    assert_eq!(
+        (field.label.as_str(), &field.kind),
+        ("Code", &FieldKind::Password)
+    );
 }
 
 /// One test for all of it, because the library can wait for only one browser at
@@ -356,7 +413,7 @@ async fn says_what_is_wrong_when_there_is_no_form() {
             [
                 "POST /, 302",
                 "GET /, 302",
-                "GET /remote/login, 200, text/html",
+                "GET /remote/login, 200, text/html, <html>",
                 NO_FORM,
             ]
             .as_slice(),
@@ -368,7 +425,7 @@ async fn says_what_is_wrong_when_there_is_no_form() {
             &[
                 "POST /, 302",
                 "GET /, 302",
-                "GET /(another page), 200, text/html",
+                "GET /(another page), 200, text/html, <html>",
                 NO_FORM,
             ],
         ),
@@ -379,31 +436,65 @@ async fn says_what_is_wrong_when_there_is_no_form() {
             &[
                 "POST /, 404",
                 "Error: Unexpected 404 result from server",
-                "GET /, 200, text/html",
+                "GET /, 200, text/html, <html>",
                 NO_FORM,
             ],
         ),
         (
-            Refusal::AfterPassword,
+            Refusal::AfterPassword(""),
             login,
             "after your answer",
             &[
                 "POST /, 200, text/xml",
-                "Form: 1 text, 1 password, 0 choice",
+                "Form: 1 text, 1 password",
                 "POST /, 200, text/xml",
                 NO_FORM,
+            ],
+        ),
+        (
+            Refusal::AfterPassword("Login failed."),
+            login,
+            "the gateway says \"Login failed\". Check the user name",
+            &[
+                "POST /, 200, text/xml",
+                "Form: 1 text, 1 password",
+                "POST /, 200, text/xml, <error 15>",
+                "Error: the gateway says \"login failed\"",
+                NO_FORM,
+            ],
+        ),
+        (
+            Refusal::AfterPassword("Sorry tester, ask Corp."),
+            login,
+            "the gateway says \"Sorry tester, ask Corp\"",
+            &[
+                "POST /, 200, text/xml",
+                "Form: 1 text, 1 password",
+                "POST /, 200, text/xml, <error 15>",
+                "Error: the gateway says something that only the app shows",
+                NO_FORM,
+            ],
+        ),
+        (
+            Refusal::Scan,
+            &[],
+            "wants to check this computer",
+            &[
+                "POST /, 200, text/xml",
+                "The gateway asks for a check of this computer",
             ],
         ),
         (
             Refusal::Certificate,
             &[],
-            "asks for a certificate",
+            "wants a certificate",
             &[
                 "POST /, 200, text/xml",
                 "The gateway asks for a client certificate",
-                "POST /, 200, text/xml",
+                "POST /, 200, text/xml, <error 15>",
+                "Error: the gateway says \"certificate validation failure\"",
                 NO_FORM,
-                "GET /, 200, text/html",
+                "GET /, 200, text/html, <html>",
                 NO_FORM,
             ],
         ),

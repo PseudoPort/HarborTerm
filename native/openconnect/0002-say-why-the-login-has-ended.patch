@@ -1,0 +1,48 @@
+HarborTerm change to OpenConnect 9.21, December 2026
+License: LGPL 2.1, the same as OpenConnect
+
+Pass on why the server has ended the login.
+
+A server can answer a password with an <error> and no form. OpenConnect reads
+the text of that error, but only says that the "auth" node is missing. Write
+the text to the log, and also the names of the parts of such a reply.
+
+--- a/auth.c
++++ b/auth.c
+@@ -573,6 +573,25 @@
+ 	}
+ }
+ 
++/* A reply without a form ends the login. Say what it was made of, because
++ * nothing else tells the user more than that the login has failed. */
++static void log_formless_reply(struct openconnect_info *vpninfo, xmlNode *node)
++{
++	char *id;
++	int is_config_auth = node && xmlnode_is_named(node, "config-auth");
++
++	if (is_config_auth)
++		node = node->children;
++	for (; node; node = node->next) {
++		if (node->type != XML_ELEMENT_NODE)
++			continue;
++		id = (char *)xmlGetProp(node, (unsigned char *)"id");
++		vpn_progress(vpninfo, PRG_DEBUG, _("Reply without a form: %s %s\n"),
++			     (const char *)node->name, id ? : "");
++		free(id);
++	}
++}
++
+ /* Return value:
+  *  < 0, on error
+  *  = 0, on success; *form is populated
+@@ -685,6 +704,10 @@
+ 	}
+ 
+ 	if (!form->auth_id && (!cert_rq || !cert_rq->state)) {
++		log_formless_reply(vpninfo, xmlDocGetRootElement(xml_doc));
++		if (form->error)
++			vpn_progress(vpninfo, PRG_ERR,
++				     _("Server reported an error: %s\n"), form->error);
+ 		vpn_progress(vpninfo, PRG_ERR,
+ 			     _("XML response has no \"auth\" node\n"));
+ 		ret = -EINVAL;
