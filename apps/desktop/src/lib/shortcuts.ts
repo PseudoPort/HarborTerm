@@ -3,6 +3,7 @@ export type Action =
   | "search"
   | "findHost"
   | "newTab"
+  | "newLocal"
   | "closePane"
   | "nextTab"
   | "previousTab"
@@ -26,6 +27,7 @@ const keys: Record<string, Action> = isMac
       "Cmd F": "search",
       "Cmd K": "findHost",
       "Cmd T": "newTab",
+      "Cmd N": "newLocal",
       "Cmd W": "closePane",
       "Cmd D": "splitRight",
       "Cmd Shift D": "splitDown",
@@ -47,6 +49,7 @@ const keys: Record<string, Action> = isMac
       "Ctrl Shift F": "search",
       "Ctrl Shift K": "findHost",
       "Ctrl Shift T": "newTab",
+      "Ctrl Shift N": "newLocal",
       "Ctrl Shift W": "closePane",
       "Ctrl Shift D": "splitRight",
       "Ctrl Shift E": "splitDown",

@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 base64 = "0.23"
 harborterm-core = { path = "crates/core" }
+harborterm-local = { path = "crates/local" }
 harborterm-netstack = { path = "crates/netstack" }
 harborterm-proxy = { path = "crates/proxy" }
 harborterm-ssh = { path = "crates/ssh" }
@@ -23,6 +24,7 @@ harborterm-vpn = { path = "crates/vpn" }
 ipnet = { version = "2", features = ["serde"] }
 keyring = "4.2"
 libloading = "0.9"
+portable-pty = "0.9"
 rand = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 ring = "0.17"

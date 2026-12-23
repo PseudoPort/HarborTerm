@@ -102,9 +102,10 @@
       terminals
         .flatMap((tab) => tab.places.panes)
         .filter(({ pane }) => pane.status.kind === "connected")
-        .map(({ pane }) => pane.host.id),
+        .flatMap(({ pane }) => pane.host?.id ?? []),
     ),
   );
+  let hasLocal = $derived(terminals.some((tab) => tab.places.panes.some(({ pane }) => !pane.host)));
 
   let vpn = $derived(vpns.find(chosenVpn) ?? vpns.list[0]);
   /** What the button at the top is about: a question first, then the one in use. */
@@ -177,6 +178,12 @@
 
   function open(host: Host) {
     const tab = view === "files" ? new FilesTab(host) : new Tab(host);
+    tabs.push(tab);
+    show(tab);
+  }
+
+  function openLocal() {
+    const tab = new Tab(null);
     tabs.push(tab);
     show(tab);
   }
@@ -301,14 +308,16 @@
     search: () => pane?.controls?.search(),
     findHost,
     newTab: choose,
+    newLocal: openLocal,
     closePane: () => {
       if (shown instanceof FilesTab) closeTab(shown);
       else if (shown) closePane(shown, shown.active);
     },
     nextTab: () => step(1),
     previousTab: () => step(-1),
-    splitRight: () => current?.split("right"),
-    splitDown: () => current?.split("down"),
+    // With nothing to split, a terminal on this computer is a start.
+    splitRight: () => (current ? current.split("right") : openLocal()),
+    splitDown: () => (current ? current.split("down") : openLocal()),
     left: () => current?.move("left"),
     right: () => current?.move("right"),
     up: () => current?.move("up"),
@@ -360,14 +369,14 @@
   function describe(tab: AnyTab): TabTitle {
     const question = { sign: "?", meaning: "Has a question" };
     if (tab instanceof Tab) {
-      const { host, status, step } = tab.active;
+      const { host, name, status, step } = tab.active;
       const waits = step?.kind === "waitForVpn" && vpns.question(step.vpn) !== null;
       const isFine = status.kind === "connected" || status.kind === "connecting";
-      const flag = isFine ? null : { sign: "!", meaning: "Not connected" };
+      const flag = isFine ? null : { sign: "!", meaning: host ? "Not connected" : "Has ended" };
       return {
-        name: host.name,
-        address: host.address,
-        icon: "terminal",
+        name,
+        address: host?.address ?? "Local terminal",
+        icon: host ? "terminal" : "computer",
         flag: tab.active.question || waits ? question : flag,
       };
     }
@@ -385,6 +394,7 @@
   const sum = (numbers: number[]) => numbers.reduce((total, number) => total + number, 0);
 
   function route({ host, vpn }: Pane) {
+    if (!host) return "Local terminal";
     const stops = [...(vpn === null ? [] : [`the ${vpns.name(vpn)} VPN`]), host.jumpHosts];
     const way = stops.filter(Boolean).join(", then ");
     return way ? `Through ${way}` : "Direct connection";
@@ -407,6 +417,18 @@
         <button type="submit" class="button" value="save">Save as a host</button>
       </div>
     </form>
+    {#if view === "terminal"}
+      <p class="local">
+        <button
+          type="button"
+          class="button"
+          title="New local terminal ({hint('newLocal')})"
+          onclick={openLocal}
+        >
+          <Icon name="computer" size={16} /> Open a terminal on this computer
+        </button>
+      </p>
+    {/if}
   </div>
 {/snippet}
 
@@ -519,8 +541,11 @@
       <HostList
         {hosts}
         {connected}
-        selected={(view === "hosts" ? edited?.id : view === "terminal" ? pane?.host.id : null) ??
+        selected={(view === "hosts" ? edited?.id : view === "terminal" ? pane?.host?.id : null) ??
           null}
+        local={view === "terminal"
+          ? { isOpen: hasLocal, isSelected: pane?.host === null, onpick: openLocal }
+          : null}
         onpick={pick}
         onadd={add}
         bind:search={hostSearch}
@@ -531,20 +556,22 @@
     <main hidden={view !== "terminal"}>
       {#if current && pane}
         <div class="toolbar">
-          <h1>{pane.host.name}</h1>
+          <h1>{pane.name}</h1>
           {#if pane.vpn !== null}
             <span class={["tag", { on: vpns.isOn(pane.vpn) }]}>VPN</span>
           {/if}
           <span class="route">{route(pane)}</span>
-          <button
-            type="button"
-            class="button"
-            title="Files of this host"
-            aria-label="Files of this host"
-            onclick={() => openFiles(pane.host)}
-          >
-            <Icon name="files" size={16} /> <span>Files</span>
-          </button>
+          {#if pane.host}
+            <button
+              type="button"
+              class="button"
+              title="Files of this host"
+              aria-label="Files of this host"
+              onclick={() => pane?.host && openFiles(pane.host)}
+            >
+              <Icon name="files" size={16} /> <span>Files</span>
+            </button>
+          {/if}
           <button
             type="button"
             class="button"
@@ -661,11 +688,16 @@
       <span class="bad" role="alert">{problem || vpns.problem || settings.problem}</span>
     {:else if view === "terminal" && pane}
       {#if pane.status.kind === "connected"}
-        <span>Connected for {duration(Math.max(0, clock.now - pane.since) / 1000)}</span>
+        <span>
+          {pane.host ? "Connected" : "Open"} for
+          {duration(Math.max(0, clock.now - pane.since) / 1000)}
+        </span>
       {/if}
-      <span>
-        {pane.host.keepAlive ? `Keep-alive every ${pane.host.keepAlive} s` : "No keep-alive"}
-      </span>
+      {#if pane.host}
+        <span>
+          {pane.host.keepAlive ? `Keep-alive every ${pane.host.keepAlive} s` : "No keep-alive"}
+        </span>
+      {/if}
       {#if pane.size}<span>{pane.size.columns} × {pane.size.rows}</span>{/if}
       <span>UTF-8</span>
     {:else if view === "files" && currentFiles && currentFiles.transfers.length > 0}
@@ -1021,6 +1053,12 @@
     display: flex;
     gap: 8px;
     margin-top: 18px;
+  }
+
+  .local {
+    margin-top: 28px;
+    padding-top: 28px;
+    border-top: 1px solid var(--line);
   }
 
   footer {

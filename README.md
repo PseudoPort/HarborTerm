@@ -9,6 +9,7 @@ HarborTerm is a terminal app for SSH and SFTP in tabs. It also has an OpenConnec
 ## What it will do
 
 - **SSH in tabs and splits**, with keys, known hosts, jump hosts and automatic reconnect.
+- **A terminal on your own computer** next to them, in the same tabs and splits.
 - **SFTP in the same window**, with two panes, a transfer queue and resume after a drop.
 - **A VPN that is optional.** SSH and SFTP work with no VPN at all. The app works out by itself which hosts are behind one, so there is no route to choose.
 - **No administrator rights.** VPN traffic stays inside the app, so Windows needs no driver and no extra network adapter.
@@ -45,6 +46,7 @@ npm run tauri dev
 | | Windows | Mac |
 | --- | --- | --- |
 | Find a host | Ctrl+Shift+K | Cmd+K |
+| New terminal on this computer | Ctrl+Shift+N | Cmd+N |
 | New tab, close a pane or tab | Ctrl+Shift+T, Ctrl+Shift+W | Cmd+T, Cmd+W |
 | Next tab, previous tab | Ctrl+Tab, Ctrl+Shift+Tab | Ctrl+Tab, Ctrl+Shift+Tab |
 | Split right, split down | Ctrl+Shift+D, Ctrl+Shift+E | Cmd+D, Cmd+Shift+D |
@@ -54,7 +56,7 @@ npm run tauri dev
 | Larger, smaller, normal text | Ctrl with +, − or 0 | Cmd with +, − or 0 |
 | Settings | Ctrl+, | Cmd+, |
 
-On a Mac, the menu at the top has these keys as well, and Cmd+Shift+W closes the window. Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal.
+On a Mac, the menu at the top has these keys as well, and Cmd+Shift+W closes the window. Ctrl with a letter goes to the shell. Only Ctrl+C copies instead, while a text is selected. Enter opens an ended or lost shell again. An ended one starts with an empty terminal. With no terminal open, the keys for a split open one on this computer.
 
 In a list of files, Enter opens a folder and Backspace goes up. Shift selects a range, and Ctrl (Cmd on a Mac) selects one more.
 

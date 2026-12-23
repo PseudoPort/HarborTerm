@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use harborterm_local::LocalShell;
 use harborterm_ssh::{Dialer, Files, Input, KnownHosts, Link, Shell, Size, Target};
 use harborterm_store::Host;
 use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tokio::sync::mpsc;
 
 use crate::App;
 use crate::files::Browser;
@@ -23,8 +25,36 @@ pub struct Shells {
 #[derive(Default)]
 struct Open {
     last: u32,
-    shells: HashMap<u32, (Shell, Arc<Pane>)>,
+    shells: HashMap<u32, (AnyShell, Arc<Pane>)>,
     browsers: HashMap<u32, (Arc<Link>, Browser)>,
+}
+
+enum AnyShell {
+    OnHost(Shell),
+    Local(LocalShell),
+}
+
+impl AnyShell {
+    fn link(&self) -> Option<&Arc<Link>> {
+        match self {
+            Self::OnHost(shell) => Some(shell.link()),
+            Self::Local(_) => None,
+        }
+    }
+
+    fn input(&self) -> mpsc::Sender<Input> {
+        match self {
+            Self::OnHost(shell) => shell.input(),
+            Self::Local(shell) => shell.input(),
+        }
+    }
+
+    fn resize(&self, size: Size) {
+        match self {
+            Self::OnHost(shell) => shell.resize(size),
+            Self::Local(shell) => shell.resize(size),
+        }
+    }
 }
 
 impl Shells {
@@ -48,7 +78,7 @@ impl Shells {
 
     /// Shells and files on the same host share one sign-in.
     fn link(&self, open: &Open, target: Target) -> Arc<Link> {
-        let shells = open.shells.values().map(|(shell, _)| shell.link());
+        let shells = open.shells.values().filter_map(|(shell, _)| shell.link());
         let browsers = open.browsers.values().map(|(link, _)| link);
         shells
             .chain(browsers)
@@ -79,10 +109,16 @@ impl Shells {
         open.browsers.get(&id).map(|(_, browser)| act(browser))
     }
 
-    fn open(&self, target: Target, pane: Arc<Pane>, size: Size) -> u32 {
+    /// Without a target, the shell runs on this computer.
+    fn open(&self, target: Option<Target>, pane: Arc<Pane>, size: Size) -> u32 {
         let mut open = self.lock();
-        let link = self.link(&open, target);
-        let shell = Shell::open(link, pane.clone(), size);
+        let shell = match target {
+            Some(target) => {
+                let link = self.link(&open, target);
+                AnyShell::OnHost(Shell::open(link, pane.clone(), size))
+            }
+            None => AnyShell::Local(LocalShell::open(pane.clone(), size)),
+        };
         open.last += 1;
         let id = open.last;
         open.shells.insert(id, (shell, pane));
@@ -90,7 +126,7 @@ impl Shells {
     }
 
     /// The page can be a moment behind, so a closed shell is not a mistake.
-    fn with<T>(&self, id: u32, act: impl FnOnce(&Shell, &Pane) -> T) -> Option<T> {
+    fn with<T>(&self, id: u32, act: impl FnOnce(&AnyShell, &Pane) -> T) -> Option<T> {
         let open = self.lock();
         open.shells.get(&id).map(|(shell, pane)| act(shell, pane))
     }
@@ -102,15 +138,16 @@ impl Shells {
     }
 }
 
+/// Without a host, the shell runs on this computer.
 #[tauri::command]
 pub async fn open_shell(
     app: State<'_, App>,
-    host: Host,
+    host: Option<Host>,
     size: Size,
     events: Channel<InvokeResponseBody>,
 ) -> Result<u32, String> {
-    let pane = Arc::new(Pane::new(events));
-    Ok(app.shells.open(target(host)?, pane, size))
+    let target = host.map(target).transpose()?;
+    Ok(app.shells.open(target, Arc::new(Pane::new(events)), size))
 }
 
 pub fn target(host: Host) -> Result<Target, String> {

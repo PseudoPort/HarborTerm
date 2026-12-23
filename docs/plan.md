@@ -57,6 +57,24 @@ node tools/test-app/test.mjs
 
 The app keeps its hosts in your user folder. Set `HARBORTERM_DATA` to use another folder.
 
+## A terminal on this computer
+
+"This computer" at the top of the host list opens a shell without a connection. Its tabs and splits work like the ones of a host. On a Mac it is your login shell in your home folder, and on Windows it is PowerShell.
+
+| Check | Result |
+| --- | --- |
+| Opening one from the list, the start page, the menu and with Cmd+N, and splitting it | Works in the real window on a Mac |
+| Started like from Finder, with no language and only the folders of the system | The login shell brings back your folders, and letters outside of English work |
+| 100,000 lines of output | Drawn in about a second, with a debug build |
+| Endless output | Ctrl+C stops it at once |
+| Closing a terminal, loading the page again, and ending the app | No shell stays behind |
+| A command that is only half typed when its terminal closes | Does not run |
+| A program that goes on in the background after `exit` | Does not hold up the end of the shell |
+| Windows | The automatic tests use a real PowerShell on GitHub Actions. Nobody has tried it by hand yet |
+
+- **The end of a shell:** `exit` or Ctrl+D ends it. Enter then opens a new one, and a second Ctrl+D closes the terminal.
+- **Phones:** iOS lets no app start a shell, so this stays a part of the desktop app.
+
 ## Files over SFTP
 
 The Files view works since M3: your computer on the left, the host on the right, and the transfers below. It uses the SSH connection of an open terminal, so there is no second sign-in. These checks ran on a Mac against the small SSH server from this repository.
@@ -226,6 +244,7 @@ Versions are the newest stable ones on 22 December 2026.
 | App shell | [Tauri 2.13](https://v2.tauri.app/start/prerequisites/) | One Rust core for Windows, macOS, Android and iOS, and a [Windows installer that needs no admin](https://v2.tauri.app/distribute/windows-installer/) |
 | Screens | Svelte with TypeScript, and xterm.js 6 | xterm.js is a finished terminal; the Rust screen toolkits we checked have none |
 | SSH | [russh 0.66.2](https://docs.rs/russh/0.66.2/russh/) or newer | Runs over any stream we give it, which the dialer needs. Versions before 0.65.1 have known security holes |
+| Local terminal | [portable-pty 0.9](https://docs.rs/portable-pty/0.9.0/portable_pty/) | From the WezTerm terminal, and one way for both Windows and macOS |
 | SFTP | [russh-sftp 4.0](https://docs.rs/russh-sftp/4.0.0/russh_sftp/) | Shares the SSH connection |
 | VPN protocol | [OpenConnect 9.21](https://www.infradead.org/openconnect/changelog.html) as a library | The only mature open client for AnyConnect; no complete Rust one was found |
 | In-app network stack | [smoltcp 0.14](https://docs.rs/smoltcp/0.14.0/smoltcp/) | TCP/IP without a network adapter |

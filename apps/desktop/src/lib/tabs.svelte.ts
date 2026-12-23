@@ -8,9 +8,9 @@ export function newTabId(): number {
 }
 
 /** The VPN that leads to this host, as far as we know. */
-export function vpnOf(host: Host, step: Step | null): number | null {
+export function vpnOf(host: Host | null, step: Step | null): number | null {
   if (step) return step.kind === "direct" ? null : step.vpn;
-  return vpns.behind.get(host.id ?? 0) ?? null;
+  return vpns.behind.get(host?.id ?? 0) ?? null;
 }
 
 /** What the rest of the app can ask of a terminal. */
@@ -22,7 +22,9 @@ export interface Controls {
 
 export class Pane {
   readonly id = ++lastId;
-  readonly host: Host;
+  /** Nothing for a terminal on this computer. */
+  readonly host: Host | null;
+  readonly name: string;
   status = $state<Status>({ kind: "connecting" });
   question = $state<Question | null>(null);
   /** The last one that the app has told us about. */
@@ -33,8 +35,9 @@ export class Pane {
   since = $state(Date.now());
   controls: Controls | null = null;
 
-  constructor(host: Host) {
+  constructor(host: Host | null) {
     this.host = host;
+    this.name = host?.name ?? "This computer";
   }
 }
 
@@ -79,7 +82,7 @@ export class Tab {
    */
   places = $derived(place(this.layout));
 
-  constructor(host: Host) {
+  constructor(host: Host | null) {
     const pane = new Pane(host);
     this.layout = pane;
     this.active = pane;

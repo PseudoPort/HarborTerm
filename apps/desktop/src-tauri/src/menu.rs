@@ -50,6 +50,7 @@ pub fn show(app: &tauri::App) -> tauri::Result<()> {
         true,
         &[
             &entry("newTab", "New Tab", "Cmd+T")?,
+            &entry("newLocal", "New Local Terminal", "Cmd+N")?,
             &entry("findHost", "Find a Host", "Cmd+K")?,
             &line()?,
             &entry(CLOSE, "Close", "Cmd+W")?,

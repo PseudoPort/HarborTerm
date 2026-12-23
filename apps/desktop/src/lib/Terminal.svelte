@@ -88,6 +88,8 @@
     terminal.loadAddon(search);
     terminal.loadAddon(new Unicode11Addon());
     terminal.unicode.activeVersion = "11";
+    // Windows draws its local terminals once more after a change of their size.
+    if (!pane.host && !isMac) terminal.options.windowsPty = { backend: "conpty" };
     terminal.open(screen);
     terminal.attachCustomKeyEventHandler(handleKey);
     terminal.onData((text) => type(new TextEncoder().encode(text)));
@@ -280,8 +282,10 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class={["pane", { active }]} onpointerdown={onactivate} onfocusin={onactivate}>
   <div class="bar">
-    <strong>{pane.host.name}</strong>
-    {#if pane.vpn !== null}
+    <strong>{pane.name}</strong>
+    {#if !pane.host}
+      <span class="route">local terminal</span>
+    {:else if pane.vpn !== null}
       <span class={["tag", { on: vpns.isOn(pane.vpn) }]}>VPN</span>
       <span class="route">through {vpns.name(pane.vpn)}</span>
     {:else}
@@ -352,19 +356,23 @@
     {#key pane.question.question}
       <QuestionCard question={pane.question} focus={active} onanswer={answer} />
     {/key}
-  {:else if waitsForVpn && pane.step?.kind === "waitForVpn"}
+  {:else if pane.host && waitsForVpn && pane.step?.kind === "waitForVpn"}
     <WayCard
       host={pane.host}
       vpn={pane.step.vpn}
       triedDirectly={pane.step.triedDirectly}
-      goal="Open SSH to {pane.host.name}"
+      goal="Open SSH to {pane.name}"
       focus={active}
     />
   {:else if pane.status.kind !== "connected"}
     <div class={["status", { bad: pane.status.kind === "failed" }]} role="status">
       {#if pane.status.kind === "connecting"}
         <span>
-          {pane.step?.kind === "tryDirectly" ? "Trying a direct connection" : "Connecting"}
+          {#if !pane.host}
+            Starting the shell
+          {:else}
+            {pane.step?.kind === "tryDirectly" ? "Trying a direct connection" : "Connecting"}
+          {/if}
         </span>
       {:else if pane.status.kind === "waiting"}
         <span>

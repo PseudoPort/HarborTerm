@@ -8,14 +8,17 @@
     hosts,
     connected,
     selected,
+    local,
     onpick,
     onadd,
     search = $bindable(),
   }: {
     hosts: Host[];
     /** The numbers of the hosts with an open terminal. */
-    connected: Set<number | null>;
+    connected: Set<number>;
     selected: number | null;
+    /** Only where a terminal on this computer makes sense. */
+    local: { isOpen: boolean; isSelected: boolean; onpick: () => void } | null;
     onpick: (host: Host) => void;
     onadd: () => void;
     search?: HTMLInputElement;
@@ -44,6 +47,10 @@
   }
 </script>
 
+{#snippet dot(isOn: boolean, meaning: string)}
+  <span class={["dot", { on: isOn }]} role="img" aria-label={meaning}></span>
+{/snippet}
+
 <aside>
   <form
     role="search"
@@ -65,12 +72,27 @@
     />
   </form>
 
+  {#if local && !wanted}
+    <button
+      type="button"
+      class="host"
+      aria-current={local.isSelected || undefined}
+      title="New local terminal ({hint('newLocal')})"
+      onclick={local.onpick}
+    >
+      {@render dot(local.isOpen, local.isOpen ? "Open" : "Not open")}
+      <span class="name">This computer</span>
+      <span class="address">Local terminal</span>
+    </button>
+  {/if}
+
   {#each groups as { name, members } (name)}
     <section>
       {#if name || groups.length > 1}<h2>{name || "My servers"}</h2>{/if}
       <ul>
         {#each members as host (host.id)}
           {const vpn = $derived(vpns.behind.get(host.id ?? 0))}
+          {const isOn = $derived(connected.has(host.id ?? 0))}
           <li>
             <button
               type="button"
@@ -79,11 +101,7 @@
               title={host.address}
               onclick={() => pick(host)}
             >
-              <span
-                class={["dot", { on: connected.has(host.id) }]}
-                role="img"
-                aria-label={connected.has(host.id) ? "Connected" : "Not connected"}
-              ></span>
+              {@render dot(isOn, isOn ? "Connected" : "Not connected")}
               <span class="name">{host.name}</span>
               {#if vpn !== undefined}
                 <span class={["tag", { on: vpns.isOn(vpn) }]} title="Behind {vpns.name(vpn)}">

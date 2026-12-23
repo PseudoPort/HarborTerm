@@ -290,9 +290,12 @@ export function deleteHost(id: number): Promise<void> {
   return invoke("delete_host", { id });
 }
 
-/** `receive` gets bytes for the terminal, and everything else as an event. */
+/**
+ * Without a host, the shell runs on this computer. `receive` gets bytes for the
+ * terminal, and everything else as an event.
+ */
 export function openShell(
-  host: Host,
+  host: Host | null,
   size: Size,
   receive: (message: ArrayBuffer | ShellEvent) => void,
 ): Promise<number> {
