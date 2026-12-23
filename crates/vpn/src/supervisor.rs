@@ -48,6 +48,8 @@ pub struct Report {
     pub renewing: bool,
     /// Why the last sign-in did not work, or why the session has ended.
     pub problem: Option<String>,
+    /// What the gateway did, when the last sign-in did not work.
+    pub steps: Vec<String>,
     pub session: Option<SessionReport>,
     pub log: Vec<Entry>,
 }
@@ -222,6 +224,7 @@ impl Vpn {
                     let is_on = inner.session.is_some();
                     self.shared.report.send_modify(|report| {
                         report.problem = None;
+                        report.steps.clear();
                         report.renewing = is_on;
                         if !is_on {
                             report.state = State::SigningIn;
@@ -346,6 +349,10 @@ impl Shared {
             report.problem = match error {
                 Error::Cancelled => is_suspicious.then(|| STRANGER.into()),
                 _ => Some(error.to_string()),
+            };
+            report.steps = match error {
+                Error::SignIn { steps, .. } => steps.clone(),
+                _ => Vec::new(),
             };
         });
     }

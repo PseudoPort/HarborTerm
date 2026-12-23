@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use harborterm_test_ssh_server::Cable;
 use harborterm_test_vpn_gateway::{
-    HOST, HOST_NAMES, Rules, TestGateway, USER, WebSignIn, sign_in_like_a_browser,
+    HOST, HOST_NAMES, Refusal, Rules, TestGateway, USER, WebSignIn, sign_in_like_a_browser,
 };
 use harborterm_vpn::{
     Cause, Certificate, Connection, EndReason, Error, Event, FieldKind, Form, Gateway, Library,
@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(10);
+const NO_FORM: &str = "Error: XML response has no \"auth\" node";
 
 /// CI sets this where the library has to be there.
 fn library() -> Option<Arc<Library>> {
@@ -300,7 +301,7 @@ async fn signs_in_with_the_browser() {
     let cancelled = sign_in(&[]).await;
     assert!(matches!(cancelled.result, Err(Error::Cancelled)));
     let failed = sign_in(&["Staff", "no browser"]).await;
-    let Err(Error::SignIn(reason)) = &failed.result else {
+    let Err(Error::SignIn { reason, .. }) = &failed.result else {
         panic!("{:?}", failed.result.err());
     };
     assert_eq!(reason, "no browser");
@@ -336,11 +337,92 @@ async fn says_why_it_could_not_connect() {
     assert!(matches!(wrong.result, Err(Error::Cancelled)));
 
     let nobody = attempt(&library, &gateway, 1, &[]).await;
-    let Err(Error::SignIn(reason)) = nobody.result else {
+    let Err(Error::SignIn { reason, .. }) = nobody.result else {
         panic!("it signed in to nothing")
     };
     assert!(reason.contains("Failed to connect"), "{reason}");
     assert_eq!(gateway.sign_ins(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_what_is_wrong_when_there_is_no_form() {
+    let Some(library) = library() else { return };
+    let login = [USER, "correct"].as_slice();
+    let cases = [
+        (
+            Refusal::WebPage("/remote/login"),
+            [].as_slice(),
+            "the type Fortinet",
+            [
+                "POST /, 302",
+                "GET /, 302",
+                "GET /remote/login, 200, text/html",
+                NO_FORM,
+            ]
+            .as_slice(),
+        ),
+        (
+            Refusal::WebPage("/corp/"),
+            &[],
+            "Check the type and the address",
+            &[
+                "POST /, 302",
+                "GET /, 302",
+                "GET /(another page), 200, text/html",
+                NO_FORM,
+            ],
+        ),
+        (
+            Refusal::NotForPrograms,
+            &[],
+            "the error 404",
+            &[
+                "POST /, 404",
+                "Error: Unexpected 404 result from server",
+                "GET /, 200, text/html",
+                NO_FORM,
+            ],
+        ),
+        (
+            Refusal::AfterPassword,
+            login,
+            "after your answer",
+            &[
+                "POST /, 200, text/xml",
+                "Form: 1 text, 1 password, 0 choice",
+                "POST /, 200, text/xml",
+                NO_FORM,
+            ],
+        ),
+        (
+            Refusal::Certificate,
+            &[],
+            "asks for a certificate",
+            &[
+                "POST /, 200, text/xml",
+                "The gateway asks for a client certificate",
+                "POST /, 200, text/xml",
+                NO_FORM,
+                "GET /, 200, text/html",
+                NO_FORM,
+            ],
+        ),
+    ];
+    for (refusal, answers, cause, expected) in cases {
+        let rules = Rules {
+            refusal: Some(refusal),
+            ..rules()
+        };
+        let gateway = TestGateway::start(0, rules).await.unwrap();
+        let refused = attempt(&library, &gateway, gateway.port(), answers).await;
+        let Err(Error::SignIn { reason, steps }) = refused.result else {
+            panic!("{refusal:?} let somebody in")
+        };
+        assert!(reason.contains(cause), "{refusal:?}: {reason}");
+        assert!(steps[0].starts_with("OpenConnect v"), "{steps:?}");
+        assert!(steps[0].ends_with(", anyconnect"), "{steps:?}");
+        assert_eq!(steps[1..], *expected, "{refusal:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -523,10 +605,19 @@ async fn a_sign_in_stops_when_nobody_waits_for_it() {
     let off = report(&vpn, "end", |report| report.state == State::Off).await;
     assert_eq!(off.problem, None);
 
-    let refused = || std::future::ready(Err(Error::SignIn("no".into())));
+    let refused = || {
+        std::future::ready(Err(Error::SignIn {
+            reason: "no".into(),
+            steps: vec!["a step".into()],
+        }))
+    };
     assert!(vpn.connect(refused).await.is_err());
     let off = vpn.report().borrow().clone();
     assert_eq!(off.problem.as_deref(), Some("the sign-in failed: no"));
+    assert_eq!(off.steps, ["a step"]);
+    let wait = timeout(Duration::from_millis(100), vpn.connect(endless));
+    assert!(wait.await.is_err());
+    assert_eq!(vpn.report().borrow().steps, [""; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

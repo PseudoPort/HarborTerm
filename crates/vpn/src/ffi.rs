@@ -20,6 +20,7 @@ use crate::prompt::{
     Certificate, Choice, Field, FieldKind, Form, Level, Prompt, Secret, WebPage, WindowClosed,
 };
 use crate::system::{self, CommandPipe, Dll, RawCommandPipe, RawTunnel};
+use crate::trail::Trail;
 use crate::{EndReason, Error, Gateway, Line, Network};
 
 /// The same name that OpenConnect's own tool sends.
@@ -167,6 +168,7 @@ macro_rules! functions {
 
 functions! {
     init_ssl: fn() -> c_int;
+    get_version: fn() -> *const c_char;
     vpninfo_new: fn(*const c_char, OnCertificate, OnNewConfig, OnForm, OnLog, *mut c_void) -> *mut Info;
     vpninfo_free: fn(*mut Info);
     set_loglevel: fn(*mut Info, c_int);
@@ -360,6 +362,9 @@ struct Context {
     failure: Option<String>,
     /// The newest error messages, because the library's results are only numbers.
     errors: Vec<String>,
+    trail: Trail,
+    /// The most detail that the prompt wants to have in its log.
+    level: Level,
 }
 
 /// One sign-in and the connection after it. It belongs to one thread.
@@ -381,7 +386,7 @@ impl Session {
         listeners: Listeners,
         remote: Arc<Remote>,
     ) -> Result<Self, Error> {
-        let level = prompt.log_level() as c_int;
+        let level = prompt.log_level();
         let context = Box::into_raw(Box::new(Context {
             library: library.clone(),
             info: ptr::null_mut(),
@@ -397,6 +402,8 @@ impl Session {
             had_web_page: false,
             failure: None,
             errors: Vec::new(),
+            trail: Trail::default(),
+            level,
         }));
         let functions = &library.functions;
         // SAFETY: the callbacks have the types from openconnect.h. `context`
@@ -429,7 +436,6 @@ impl Session {
         // forgets it before that.
         let pipe = unsafe {
             (*context).info = info;
-            (functions.set_loglevel)(info, level);
             (functions.set_setup_tun_handler)(info, on_tunnel);
             (functions.set_reconnected_handler)(info, on_reconnected);
             (functions.set_protect_socket_handler)(info, on_socket);
@@ -481,6 +487,14 @@ impl Session {
         if unsafe { (functions.parse_url)(self.info, url.as_ptr()) } != 0 {
             return Err(Error::Gateway(self.reason()));
         }
+        // The trail needs more detail than most logs.
+        // SAFETY: `info` is valid, and no callback runs now.
+        let level = unsafe { (*self.context).level };
+        let set_level = |level: Level| {
+            // SAFETY: as above.
+            unsafe { (functions.set_loglevel)(self.info, level as c_int) };
+        };
+        set_level(level.max(Level::Debug));
         // SAFETY: `info` is valid. Callbacks run on this thread.
         let mut result = unsafe { (functions.obtain_cookie)(self.info) };
         // SAFETY: no callback runs now.
@@ -492,16 +506,32 @@ impl Session {
                 result = unsafe { (functions.obtain_cookie)(self.info) };
             }
         }
+        set_level(level);
         match result {
             0 => Ok(()),
             result if result > 0 || self.remote.was_stopped() => Err(Error::Cancelled),
             _ => {
                 // SAFETY: no callback runs now.
                 let context = unsafe { &mut *self.context };
-                Err(match context.failure.take() {
-                    Some(failure) => Error::SignIn(failure),
-                    None if context.form == FORM_CANCELLED => Error::Cancelled,
-                    None => Error::SignIn(self.reason()),
+                let reason = match context.failure.take() {
+                    Some(failure) => failure,
+                    None if context.form == FORM_CANCELLED => return Err(Error::Cancelled),
+                    None => {
+                        let likely = context.trail.explain(gateway.protocol);
+                        likely.unwrap_or_else(|| context.reason())
+                    }
+                };
+                // SAFETY: the library's own text, which never changes.
+                let version = unsafe { text((functions.get_version)()) };
+                let first = format!(
+                    "OpenConnect {}, {}",
+                    version.unwrap_or_default(),
+                    crate::protocol_name(gateway.protocol).to_string_lossy()
+                );
+                let steps = [first].into_iter().chain(context.trail.lines());
+                Err(Error::SignIn {
+                    reason,
+                    steps: steps.collect(),
                 })
             }
         }
@@ -807,10 +837,12 @@ impl Context {
                 self.failure = Some(form.error.unwrap_or_else(|| self.reason()));
                 return FORM_ERROR;
             }
+            self.trail.web_page();
             if form.fields.is_empty() {
                 return FORM_OK;
             }
         }
+        self.trail.form(&form);
         let Some(answers) = self.prompt.fill_in(&form) else {
             return FORM_CANCELLED;
         };
@@ -850,6 +882,7 @@ impl Context {
                     }],
                     ..form.clone()
                 };
+                self.trail.form(&form);
                 self.prompt.fill_in(&form)?.into_iter().next()?
             }
         };
@@ -910,12 +943,17 @@ unsafe extern "C" fn on_log(context: *mut c_void, level: c_int, format: *const c
     // while the library writes to the log.
     let context = unsafe { &mut *context.cast::<Context>() };
     if level == Level::Error {
+        context.trail.read_error(message);
         if context.errors.len() == 3 {
             context.errors.remove(0);
         }
         context.errors.push(message.to_owned());
+    } else {
+        context.trail.read(message);
     }
-    context.prompt.log(level, message);
+    if level <= context.level {
+        context.prompt.log(level, message);
+    }
 }
 
 /// The gateway has given us an address, so the packets can start.

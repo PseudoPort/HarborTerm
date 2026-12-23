@@ -12,6 +12,7 @@ mod prompt;
 mod supervisor;
 mod surroundings;
 mod system;
+mod trail;
 mod tunnel;
 
 use std::ffi::CStr;
@@ -71,8 +72,13 @@ pub enum Error {
     Gateway(String),
     #[error("the sign-in was cancelled")]
     Cancelled,
-    #[error("the sign-in failed: {0}")]
-    SignIn(String),
+    #[error("the sign-in failed: {reason}")]
+    SignIn {
+        reason: String,
+        /// What the gateway did, one step in each line. It names neither the
+        /// gateway nor the person, so they can show it to somebody else.
+        steps: Vec<String>,
+    },
     #[error("the gateway did not open the tunnel: {0}")]
     Tunnel(String),
     #[error(transparent)]

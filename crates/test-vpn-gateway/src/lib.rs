@@ -58,6 +58,22 @@ pub struct Rules {
     pub silent: bool,
     /// The person signs in on a web page instead.
     pub web: Option<WebSignIn>,
+    /// The gateway lets nobody in, and answers like this.
+    pub refusal: Option<Refusal>,
+}
+
+/// How a server says no without a form. OpenConnect has the same words for all
+/// of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Every page leads to this one, which is for browsers.
+    WebPage(&'static str),
+    /// It has only a page for browsers, and an error for VPN programs.
+    NotForPrograms,
+    /// It says so after the password.
+    AfterPassword,
+    /// It wants to see a certificate of the client.
+    Certificate,
 }
 
 /// Where a gateway wants its web page to be.
@@ -236,6 +252,54 @@ impl Request {
     }
 }
 
+fn found(kind: &str, content: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{content}",
+        content.len()
+    )
+}
+
+impl Refusal {
+    /// `None` when the gateway goes on as usual.
+    fn answer(self, request: &Request) -> Option<String> {
+        let mut line = request.line.split(' ');
+        let is_post = line.next() == Some("POST");
+        let page = line.next().unwrap_or_default();
+        let web_page = || {
+            found(
+                "text/html; charset=utf-8",
+                "<html><body>Hello</body></html>",
+            )
+        };
+        let complete = |error: &str| {
+            let error = format!("<error id=\"15\">{error}</error>");
+            found("text/xml", &sign_in::page("complete", &error))
+        };
+        match self {
+            Self::WebPage(goal) if page == goal => Some(web_page()),
+            Self::WebPage(goal) => Some(format!(
+                "HTTP/1.1 302 Found\r\nLocation: {goal}\r\nContent-Length: 0\r\n\r\n"
+            )),
+            Self::NotForPrograms if is_post => {
+                Some("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno".into())
+            }
+            Self::NotForPrograms => Some(web_page()),
+            Self::AfterPassword => {
+                let is_answer = request.body.contains("type=\"auth-reply\"");
+                is_answer.then(|| complete("Login failed."))
+            }
+            Self::Certificate if request.body.contains("client-cert-fail") => {
+                Some(complete("Certificate Validation Failure"))
+            }
+            Self::Certificate if is_post => {
+                let question = sign_in::page("auth-request", "<client-cert-request/>");
+                Some(found("text/xml", &question))
+            }
+            Self::Certificate => Some(web_page()),
+        }
+    }
+}
+
 async fn serve(
     shared: &Arc<Shared>,
     stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
@@ -246,7 +310,10 @@ async fn serve(
             let cookie = request.cookie("webvpn").unwrap_or_default();
             return tunnel::run(shared, stream, cookie).await;
         }
-        let answer = if request.line.starts_with("POST ") {
+        let refused = shared.rules.refusal.and_then(|how| how.answer(&request));
+        let answer = if let Some(refused) = refused {
+            refused
+        } else if request.line.starts_with("POST ") {
             let key = request.headers.get("x-anyconnect-strap-dh-pubkey");
             let key = key.map(String::as_str).unwrap_or_default();
             let (answer, cookie) = lock(&shared.sign_in).answer(&shared.rules, &request.body, key);
@@ -254,10 +321,7 @@ async fn serve(
                 shared.sign_ins.fetch_add(1, Ordering::SeqCst);
                 lock(&shared.sessions).add(cookie, &shared.rules)?;
             }
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{answer}",
-                answer.len()
-            )
+            found("text/xml", &answer)
         } else {
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned()
         };

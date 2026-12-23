@@ -351,7 +351,10 @@ impl Live {
     /// A new try would bring the same question or the same refusal.
     pub(crate) fn needs_person(&self, error: &Error) -> bool {
         self.was_reached.load(Ordering::Relaxed)
-            || !matches!(error, Error::SignIn(_) | Error::Tunnel(_) | Error::Io(_))
+            || !matches!(
+                error,
+                Error::SignIn { .. } | Error::Tunnel(_) | Error::Io(_)
+            )
     }
 }
 

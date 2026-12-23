@@ -91,7 +91,7 @@ fn text<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     Some(text)
 }
 
-fn page(kind: &str, content: &str) -> String {
+pub(crate) fn page(kind: &str, content: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <config-auth client=\"vpn\" type=\"{kind}\">{content}</config-auth>"

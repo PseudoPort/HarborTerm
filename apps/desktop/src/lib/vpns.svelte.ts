@@ -18,6 +18,7 @@ const OFF: api.VpnReport = {
   state: "off",
   renewing: false,
   problem: null,
+  steps: [],
   session: null,
   log: [],
 };

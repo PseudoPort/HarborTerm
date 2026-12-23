@@ -208,6 +208,8 @@ export interface VpnReport {
   /** It signs in again while the old session still works. */
   renewing: boolean;
   problem: string | null;
+  /** What the gateway did, when the last sign-in did not work. */
+  steps: string[];
   session: { since: number; until: number | null; addresses: string[] } | null;
   log: VpnLogEntry[];
 }

@@ -144,9 +144,11 @@ The VPN panel works since M4. A host behind a VPN switches it on by itself, and 
 | App held still for four and a half minutes without a network, like in a sleeping computer | The same terminal carries on within a second after the network is back |
 | Gateway with a time limit | The app warns you first. After the new sign-in the terminal opens again |
 | Gateway with a new certificate | Gets nothing until you accept it |
+| Gateway that says no without a sign-in form | The app names the likely cause. It also shows the steps, without the address, the user name or the password, so you can send them to somebody |
 | Other programs through SOCKS5 or a forwarded port | Work, and the ports close with the VPN |
 | Windows | The automatic tests with the real OpenConnect pass on GitHub Actions. The panel itself was not tried yet |
-| A computer that really sleeps, and a company gateway | Not tested yet |
+| A computer that really sleeps | Not tested yet |
+| A company gateway | The first one gave no sign-in form. The cause is still open |
 
 To try it on your own computer, start a host and a gateway in two terminals:
 
@@ -162,6 +164,7 @@ Then add a VPN with the gateway `https://127.0.0.1:4443`, and open `tester@db1.c
 - Other programs do not enter the VPN on their own. They need the SOCKS5 proxy or a port forward, and this includes Remote Desktop.
 - `ping` from a normal command prompt cannot reach internal hosts.
 - A gateway that insists on Cisco's host scan may refuse the connection, because OpenConnect [does not support that scan on Windows](https://www.infradead.org/openconnect/platforms.html).
+- A gateway that insists on a certificate of yours refuses the connection, because the app can not send one yet.
 - The web sign-in of GlobalProtect does not work yet, because its last page hides the result where the app's window cannot see it. AnyConnect gateways do not have this problem.
 - The app's own sign-in window stays empty when the computer does not trust the certificate of the sign-in page. It also forgets everything when it closes, so nothing about you stays on the disk.
 - A whole-computer mode with a real adapter can come later, for machines where you have administrator rights.
